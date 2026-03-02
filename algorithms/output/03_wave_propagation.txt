@@ -1,0 +1,398 @@
+
+████████████████████████████████████████████████████████████████████████
+█  WAVE PROPAGATION                                                  █
+█  When BFS becomes physics: wavefronts find the path               █
+████████████████████████████████████████████████████████████████████████
+
+========================================================================
+  PART 1: BFS IS A WAVE — Making It Explicit
+========================================================================
+
+    In script 1, we saw BFS expand in rings. Now let's make
+    the wave analogy explicit by tracking the wavefront.
+
+    ┌──────────────────────────────────────────────────────────┐
+    │  HUYGENS' PRINCIPLE (1678):                              │
+    │                                                          │
+    │  "Every point on a wavefront is itself the source of     │
+    │   spherical wavelets. The new wavefront is the envelope  │
+    │   of all these wavelets."                                │
+    │                                                          │
+    │  On a grid, this becomes:                                │
+    │  "Every cell on the current frontier generates the NEXT  │
+    │   frontier by expanding to unvisited neighbors."         │
+    │                                                          │
+    │  BFS IS Huygens' principle, discretized.                 │
+    └──────────────────────────────────────────────────────────┘
+    
+  ── Wavefront evolution ──
+
+    Step  Wavefront Size   Cumulative
+    ────  ──────────────  ──────────
+       0               1           1  █
+       1               4           5  ████
+       2               8          13  ████████
+       3              10          23  ██████████
+       4              10          33  ██████████
+       5              10          43  ██████████
+       6              11          54  ███████████
+       7              12          66  ████████████
+       8              11          77  ███████████
+       9               8          85  ████████
+      10               5          90  █████
+      11               6          96  ██████
+      12               5         101  █████
+      13               8         109  ████████
+      14              11         120  ███████████
+      15              14         134  ██████████████
+      16              18         152  ██████████████████
+      17              20         172  ████████████████████
+      18              20         192  ████████████████████
+      19              16         208  ████████████████
+      20              16         224  ████████████████
+      21              15         239  ███████████████
+      22              14         253  ██████████████
+      23              13         266  █████████████
+      24              14         280  ██████████████
+    ... (41 total steps)
+
+    ► The wavefront starts small (1 cell)
+    ► It GROWS as it spreads into open space
+    ► It SHRINKS when hitting walls or the grid boundary
+    ► It reaches the goal at step 40
+
+    The wavefront SIZE tells us about the grid's structure:
+    • Wide open space → large wavefronts
+    • Narrow corridors → small wavefronts
+    • Bottlenecks → wavefront pinches to minimum size
+
+    This is physics: the SHAPE of the wave encodes information
+    about the medium (the grid layout).
+    
+
+========================================================================
+  PART 2: WEIGHTED WAVES — The Grid Eikonal
+========================================================================
+
+    In physics, waves travel at different speeds through different
+    media: fast in air, slower in water, very slow in rock.
+
+    The EIKONAL EQUATION describes this:
+
+        |∇T(x)| = 1/v(x)
+
+    where T(x) is arrival time and v(x) is the local wave speed.
+
+    On our grid:
+    • Cell cost = 1: fast terrain (like a road)
+    • Cell cost = 3: slow terrain (like a forest)
+    • Cell cost = 5: very slow terrain (like a swamp)
+
+    The wave propagates FASTER through low-cost cells.
+    The first arrival at the goal gives the OPTIMAL path —
+    through the fastest terrain, not the straightest line.
+    
+  ── Weighted terrain grid ──
+
+    ······························
+    ······························
+    ··S···························
+    ······························
+    ······························
+    ······························
+    ······························
+    ······························
+    ······························
+    ······························
+    ······························
+    ······························
+    ······························
+    ······························
+    ······························
+    ······························
+    ······························
+    ···························G··
+    ······························
+    ······························
+
+  ── Dijkstra vs Weighted Wave ──
+
+    Algorithm                          Cost   Path   Explored   Frontier       Time
+    ────────────────────────────── ──────── ────── ────────── ────────── ──────────
+    Dijkstra                          42.00     43        536         31      1.22ms
+    Weighted Wave                     42.00     43        558          1      0.74ms
+
+    ► The weighted wave finds the same optimal cost as Dijkstra
+    ► Both avoid expensive terrain in favor of longer but cheaper routes
+    ► The wave framing is important: it naturally leads to
+      the INTERFERENCE approach in script 5
+
+    In physical terms:
+      Dijkstra = process one wavelet at a time (serial)
+      Wavefront = advance the entire wave simultaneously (parallel)
+
+    On a real GPU or multi-core CPU, the wavefront approach can
+    process thousands of cells per step — a massive parallelism
+    advantage that A*'s sequential priority queue cannot match.
+    
+
+========================================================================
+  PART 3: TWO WAVES COLLIDING — The Meeting Point
+========================================================================
+
+    Launch two wavefronts: one from start, one from goal.
+    They propagate toward each other simultaneously.
+    When they MEET, the path is found.
+
+    ┌──────────────────────────────────────────────────────────┐
+    │  PHYSICAL ANALOGY:                                       │
+    │                                                          │
+    │  Drop two stones in a pond, one at each end.            │
+    │  The ripples spread outward from both.                   │
+    │  Where they MEET is the midpoint of the pond —           │
+    │  the path between the stones passes through there.       │
+    │                                                          │
+    │  This "meeting" is a form of INTERFERENCE:               │
+    │  two waves occupying the same space.                     │
+    │                                                          │
+    │  In script 5, we'll add PHASE to the waves so that      │
+    │  constructive interference amplifies the right path      │
+    │  and destructive interference suppresses wrong paths.    │
+    └──────────────────────────────────────────────────────────┘
+    
+  ── Comparison: BFS vs Bidirectional Wave vs A* ──
+
+    Algorithm                          Cost   Path   Explored   Frontier       Time
+    ────────────────────────────── ──────── ────── ────────── ────────── ──────────
+    BFS                               40.00     41        513         22      0.50ms
+    Bidirectional Wave                40.00     41        387         30      0.40ms
+    A*                                40.00     41        231         69      0.37ms
+
+  ── Bidirectional wave exploration ──
+
+    ░░░░░░░░░░█░░░················
+    ░░░░░░░░░░█░░░░···············
+    ░░S░░░░░░░█░░░░█··············
+    ░░●░░░░░░░█░░░░░█·····████····
+    ░░●░░░░░░░█░░░░░░█····████····
+    ░░●●●●●●●●●●░░░░░░█···██·█····
+    ░░░░░░░░░░█●●●●●●●●█··████····
+    ░░░░░░░░░░█░░░░░░·●●█·········
+    ░░░░░░░░░░█░░░░░·░░●●█········
+    ░░░░░░░░░░█░░░░·░░░░●░█·······
+    █████░██████████████●█████████
+    ░░░░░░░░░░█···░░░░░░●●●●●●●●░░
+    ░░░░░░░░░░█··░░░░░░░░░░░░░░●░░
+    ░░░░░░░░░░█·░░░░░░░░░░░░░░░●░░
+    ·░░░░░░░░░█░░░░░░░░░░░░░░░░●░░
+    ··░░░░░░░·░░░░░░░░░░░░░░░░░●░░
+    ···░░░░░··█░░░░░░░░░░░░░░░░●░░
+    ····░░░···█░░░░░░░░░░░░░░░░G░░
+    ·····░····█░░░░░░░░░░░░░░░░░░░
+    ··········█░░░░░░░░░░░░░░░░░░░
+
+    ► The bidirectional wave explores LESS than single-direction BFS
+    ► Two half-radius searches cover less area than one full-radius search
+    ► This is the "two stones in a pond" effect
+    ► A* can still be more efficient due to its heuristic guidance
+
+    But here's the key insight: A*'s advantage comes from the
+    HEURISTIC (h function). The wave's advantage comes from
+    PARALLELISM (advancing the whole front at once) and
+    BIDIRECTIONALITY (searching from both ends).
+
+    What if we could have BOTH? Script 5 combines:
+      - Wave propagation (parallel)
+      - Bidirectional search (from both ends)
+      - Interference (waves guide each other)
+      - Complex amplitudes (phase encodes direction)
+    
+
+========================================================================
+  PART 4: DISTANCE FIELDS — The Wave at Equilibrium
+========================================================================
+
+    A distance field is what you get when the wavefront propagates
+    until it fills the ENTIRE grid. Every cell records the distance
+    from the source.
+
+    ┌──────────────────────────────────────────────────────────┐
+    │  Once computed, ANY path from source can be found in     │
+    │  O(path_length) by following the gradient downhill.      │
+    │                                                          │
+    │  This is PRECOMPUTATION: expensive once (O(V)),          │
+    │  then cheap for every query (O(path_length)).            │
+    │                                                          │
+    │  Real-world use: game AI computes distance fields from   │
+    │  each goal, then any NPC can find the path by just       │
+    │  following the gradient — no A* needed at query time!    │
+    └──────────────────────────────────────────────────────────┘
+    
+  ── Distance field from start (2,2) ──
+
+      4  3  2  3  4  5  6  7  8  9 ██ 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35
+      3  2  1  2  3  4  5  6  7  8 ██ 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34
+      2  1  S  1  2  3  4  5  6  7 ██ 15 16 17 18 ██ 22 23 24 25 26 27 28 29 30 31 32 33 34 35
+      3  2  1  2  3  4  5  6  7  8 ██ 14 15 16 17 18 ██ 24 25 26 27 28 ██ ██ ██ ██ 33 34 35 36
+      4  3  2  3  4  5  6  7  8  9 ██ 13 14 15 16 17 18 ██ 26 27 28 29 ██ ██ ██ ██ 34 35 36 37
+      5  4  3  4  5  6  7  8  9 10 11 12 13 14 15 16 17 18 ██ 28 29 30 ██ ██  · ██ 35 36 37 38
+      6  5  4  5  6  7  8  9 10 11 ██ 13 14 15 16 17 18 19 20 ██ 30 31 ██ ██ ██ ██ 36 37 38 39
+      7  6  5  6  7  8  9 10 11 12 ██ 14 15 16 17 18 19 20 21 22 ██ 32 33 34 35 36 37 38 39 40
+      8  7  6  7  8  9 10 11 12 13 ██ 15 16 17 18 19 20 21 22 23 24 ██ 34 35 36 37 38 39 40 41
+      9  8  7  8  9 10 11 12 13 14 ██ 16 17 18 19 20 21 22 23 24 25 26 ██ 36 37 38 39 40 41 42
+     ██ ██ ██ ██ ██ 11 ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ 26 ██ ██ ██ ██ ██ ██ ██ ██ ██
+     17 16 15 14 13 12 13 14 15 16 ██ 26 27 28 29 30 31 30 29 28 27 28 29 30 31 32 33 34 35 36
+     18 17 16 15 14 13 14 15 16 17 ██ 25 26 27 28 29 30 31 30 29 28 29 30 31 32 33 34 35 36 37
+     19 18 17 16 15 14 15 16 17 18 ██ 24 25 26 27 28 29 30 31 30 29 30 31 32 33 34 35 36 37 38
+     20 19 18 17 16 15 16 17 18 19 ██ 23 24 25 26 27 28 29 30 31 30 31 32 33 34 35 36 37 38 39
+     21 20 19 18 17 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40
+     22 21 20 19 18 17 18 19 20 21 ██ 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41
+     23 22 21 20 19 18 19 20 21 22 ██ 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42
+     24 23 22 21 20 19 20 21 22 23 ██ 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43
+     25 24 23 22 21 20 21 22 23 24 ██ 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44
+
+    Computed in 0.46ms
+    Cells reached: 531
+
+    Path from gradient descent: length = 41
+    Matches BFS path length?  ✓
+
+    ► The distance field is the BFS wavefront at equilibrium
+    ► Every cell knows its exact distance from the source
+    ► Following the gradient (decreasing distance) gives the path
+    ► This is IDENTICAL to how a physical wave creates a potential field:
+      - Drop a stone → waves spread → measure arrival time everywhere
+      - To find the path back: follow the arrival-time gradient
+
+    Connection to repo 2: the distance field is a SCALAR FIELD.
+    In script 5, we'll work with a COMPLEX field — where each cell
+    stores an amplitude AND phase. This is what enables interference.
+    
+
+========================================================================
+  PART 5: THE PHYSICS OF PATHFINDING
+========================================================================
+
+    Everything in this script has a direct physical analog:
+
+    ┌────────────────────────┬─────────────────────────────────┐
+    │ PATHFINDING            │ PHYSICS                         │
+    ├────────────────────────┼─────────────────────────────────┤
+    │ BFS wavefront          │ Light wave in uniform medium    │
+    │ Weighted wave          │ Light in variable-density medium│
+    │ Distance field         │ Arrival time field (Eikonal)    │
+    │ Gradient descent path  │ Fermat's principle (least time) │
+    │ Bidirectional waves    │ Two sources interfering         │
+    │ Cell cost              │ Refractive index                │
+    │ Walls                  │ Perfectly reflecting barriers   │
+    │ Shortest path          │ Least-time path (Snell's law)   │
+    └────────────────────────┴─────────────────────────────────┘
+
+    Fermat's Principle (1662): Light travels the path of least TIME.
+
+    Snell's Law falls out of this: light bends at boundaries
+    between media because the "bent" path takes LESS time than
+    the straight path through the slow medium.
+
+    Our weighted wave does EXACTLY the same thing: the path bends
+    around expensive terrain because going around is faster than
+    going through.
+
+    ┌──────────────────────────────────────────────────────────┐
+    │  THE DEEP CONNECTION:                                    │
+    │                                                          │
+    │  Dijkstra/A* solve the shortest path problem by         │
+    │  dynamic programming: build optimal substructure.        │
+    │                                                          │
+    │  Wave propagation solves the SAME problem by             │
+    │  physics: let waves propagate and read off the path.     │
+    │                                                          │
+    │  Same answer, different worldview. The physics view      │
+    │  leads to INTERFERENCE — which is what makes script 5    │
+    │  possible.                                               │
+    └──────────────────────────────────────────────────────────┘
+    
+  ── Wave bending through terrain (Snell's law analog) ──
+
+    Grid (shaded = expensive terrain, cost 4×):
+
+    ······························
+    ······························
+    ······························
+    ··●●●●●●●●●●●●●●●●●●●●●·······
+    ··●·····░░░░░░░░░░░░░░●·······
+    ··●·····░░░░░░░░░░░░░░●·······
+    ··●·····░░░░░░░░░░░░░░●·······
+    ··S·····░░░░░░░░░░░░░░●●●●●G··
+    ········░░░░░░░░░░░░░░········
+    ········░░░░░░░░░░░░░░········
+    ········░░░░░░░░░░░░░░········
+    ······························
+    ······························
+    ······························
+    ······························
+
+    Straight-through cost: 25 cells × avg cost = 67.0
+    Optimal path cost (bends around): 33.0
+    Path bends to avoid expensive terrain — just like light refracting!
+
+    ► The optimal path BENDS around expensive terrain
+    ► This is EXACTLY Snell's law: the wave refracts at boundaries
+    ► A straight path through slow terrain takes longer than
+      a curved path that stays in fast terrain
+
+    This physics-based view is the foundation for script 5:
+    if pathfinding IS wave propagation, then we can use
+    INTERFERENCE to guide the waves — and that's the key
+    to our novel algorithm.
+    
+
+========================================================================
+  CONCLUSION: FROM ALGORITHMS TO PHYSICS
+========================================================================
+
+    We've reframed pathfinding as wave propagation:
+
+    ┌────────────────────────┬─────────────────────────────────┐
+    │ ALGORITHM VIEW         │ WAVE VIEW                       │
+    ├────────────────────────┼─────────────────────────────────┤
+    │ BFS queue              │ Wavefront advancing             │
+    │ Priority queue         │ Eikonal equation solver         │
+    │ Distance dict          │ Arrival time field             │
+    │ Gradient descent       │ Fermat's principle             │
+    │ Bidirectional search   │ Two-source interference         │
+    │ Heuristic              │ Lens focusing the wave         │
+    └────────────────────────┴─────────────────────────────────┘
+
+    This reframing is NOT just a metaphor. It gives us:
+
+    1. PARALLELISM: waves advance everywhere at once
+    2. BIDIRECTIONALITY: two waves naturally find each other
+    3. PRECOMPUTATION: a distance field answers all path queries
+    4. And most importantly...
+
+    ┌──────────────────────────────────────────────────────────┐
+    │  INTERFERENCE:                                           │
+    │                                                          │
+    │  Real waves have AMPLITUDE and PHASE.                    │
+    │  When two waves meet:                                    │
+    │    Same phase    → CONSTRUCTIVE (amplitudes add)         │
+    │    Opposite phase → DESTRUCTIVE (amplitudes cancel)      │
+    │                                                          │
+    │  In repo 2, this was the key to quantum algorithms:      │
+    │    Grover amplifies correct answers (constructive)       │
+    │    Wrong answers are suppressed (destructive)            │
+    │                                                          │
+    │  In script 5, we apply the SAME idea to pathfinding:     │
+    │    Forward and backward waves carry complex amplitudes.  │
+    │    Constructive interference at a cell means both waves  │
+    │    agree it's on the optimal path.                       │
+    │    Destructive interference means it's NOT on the path.  │
+    │                                                          │
+    │  This is the WAVE INTERFERENCE PATHFINDER.               │
+    └──────────────────────────────────────────────────────────┘
+
+    NEXT: Script 4 encodes heuristic information using Conway's
+    Base-13 function — integer keys that ARE their own heuristics.
+    → 04_conway_heuristics.py
+    

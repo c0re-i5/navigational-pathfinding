@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Wave Interference Pathfinder</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="../styles/app.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Header -->
+    <header id="header">
+      <h1>🌊 Wave Interference Pathfinder</h1>
+      <p class="subtitle">Real roads. Real distances. Novel algorithms.</p>
+    </header>
+
+    <!-- Controls -->
+    <div id="controls">
+      <div class="control-group">
+        <label for="algorithm-select">Algorithm:</label>
+        <select id="algorithm-select">
+          <option value="bfs">BFS (by hops)</option>
+          <option value="dijkstra">Dijkstra</option>
+          <option value="astar" selected>A* (Haversine)</option>
+          <option value="bidirectional">Bidirectional A*</option>
+          <option value="convergent-wave">Convergent Wave ⚡</option>
+          <option value="surge">Surge ⚡⚡</option>
+          <option value="greedy">Greedy Best-First</option>
+          <option value="wave-interference">Wave Interference ✨</option>
+          <option value="phased-wave">Phased Wave Interferometry 🌀</option>
+        </select>
+      </div>
+
+      <div class="control-group">
+        <label for="speed-slider">Scale:</label>
+        <input type="range" id="speed-slider" min="100" max="5000" value="500" step="100" />
+        <span id="speed-label">500×</span>
+      </div>
+
+      <div class="control-group buttons">
+        <button id="btn-load" class="btn-accent">📡 Load Roads</button>
+        <button id="btn-run" disabled>▶ Run</button>
+        <button id="btn-clear">✕ Clear</button>
+      </div>
+    </div>
+
+    <!-- Status bar -->
+    <div id="status-bar">
+      <span id="status-text">Pan to an area, then click <strong>📡 Load Roads</strong></span>
+      <div id="stats">
+        <span id="stat-network">Network: —</span>
+        <span id="stat-explored">Explored: —</span>
+        <span id="stat-distance">Dist: —</span>
+        <span id="stat-time">Time: —</span>
+      </div>
+    </div>
+
+    <!-- Map -->
+    <div id="map"></div>
+
+    <!-- Run History (Layer Toggles) -->
+    <div id="history-panel" class="hidden">
+      <div id="history-header">
+        <span>📊 Runs</span>
+        <button id="btn-clear-history" title="Clear all runs">✕</button>
+      </div>
+      <div id="history-list"></div>
+    </div>
+
+    <!-- Info panel -->
+    <div id="info-panel" class="collapsed">
+      <button id="btn-toggle-info">ℹ About</button>
+      <div id="info-content">
+        <h3>The Application</h3>
+        <p>
+          This is the application layer of the
+          <a href="https://github.com/c0re-i5/navigational-pathfinding">navigational-pathfinding</a>
+          educational repo. The Python scripts teach the theory — this proves
+          it works on real roads.
+        </p>
+        <h3>How To Use</h3>
+        <ol>
+          <li><strong>Pan & zoom</strong> to the area you want to route in</li>
+          <li>Click <strong>📡 Load Roads</strong> to fetch OpenStreetMap road data</li>
+          <li><strong>Click the map</strong> to place start (green) and goal (red)</li>
+          <li>Choose an algorithm and press <strong>▶ Run</strong></li>
+          <li>Watch explored roads light up, then the final path draws bold</li>
+          <li>Run more algorithms — each gets a unique color. Toggle layers in the <strong>📊 Runs</strong> panel</li>
+        </ol>
+        <h3>WYSIWYG Speed</h3>
+        <p>
+          Animation speed is proportional to actual compute time. Faster
+          algorithms literally animate faster. The <strong>Scale</strong>
+          slider controls the time multiplier (e.g. 500× means 1ms of
+          computation → 500ms of animation).
+        </p>
+        <h3>Algorithms</h3>
+        <dl>
+          <dt>BFS</dt><dd>Fewest road segments (hops). Not shortest distance.</dd>
+          <dt>Dijkstra</dt><dd>Shortest distance. The ground truth.</dd>
+          <dt>A*</dt><dd>Dijkstra + haversine heuristic. Explores less.</dd>
+          <dt>Bidirectional A*</dt><dd>A* from both ends. Roughly halves explored area.</dd>
+          <dt>Convergent Wave ⚡</dt>
+          <dd>
+            Models the road network as an electrical circuit.
+            Conductance guides A* along paths of least resistance.
+            Optimal — see script 05 for the proof.
+          </dd>
+          <dt>Surge ⚡⚡</dt>
+          <dd>
+            Two-phase: greedy sprint sets a cost ceiling, then
+            focused weighted A* with ceiling pruning. Explores ~50%
+            fewer nodes than A*. Still optimal.
+          </dd>
+          <dt>Greedy</dt><dd>Follows heuristic only. Fast but suboptimal.</dd>
+          <dt>Wave Interference ✨</dt>
+          <dd>
+            Novel: propagates complex waves from start & goal.
+            Interference pattern guides A* along major corridors.
+            Still optimal — see scripts 05 & 06 for the proof.
+          </dd>
+          <dt>Phased Wave Interferometry 🌀</dt>
+          <dd>
+            Runs multiple interference passes with different
+            decay/phase parameters. More robust than single-phase.
+            Still optimal.
+          </dd>
+        </dl>
+        <h3>Data</h3>
+        <p>
+          Road data from <a href="https://www.openstreetmap.org">OpenStreetMap</a>
+          via the <a href="https://overpass-api.de">Overpass API</a>.
+          Drivable roads only. One-way streets respected.
+          Data is cached locally so repeated loads are instant.
+        </p>
+        <h3>The Trilogy</h3>
+        <p>
+          <a href="https://github.com/c0re-i5/exploring-from-fisr-to-conway-and-beyond">1: Bit Tricks</a> →
+          <a href="https://github.com/c0re-i5/bit-tricks-and-wave-functions">2: Wave Functions</a> →
+          <strong>3: Pathfinding (this)</strong>
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="../src/algorithms/pathfinding.js"></script>
+  <script src="../src/data/road-graph.js"></script>
+  <script src="../src/visualization/road-renderer.js"></script>
+  <script src="../src/map/app.js"></script>
+</body>
+</html>

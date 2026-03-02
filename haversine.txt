@@ -1,0 +1,87 @@
+THE HAVERSINE FORMULA
+=====================
+
+The bridge between grid theory and real roads.
+
+Given two points on Earth's surface:
+  (lat₁, lon₁) and (lat₂, lon₂)
+
+The great-circle distance is:
+
+  a = sin²(Δlat/2) + cos(lat₁) · cos(lat₂) · sin²(Δlon/2)
+
+  c = 2 · atan2(√a, √(1−a))
+
+  d = R · c
+
+  where R = 6,371,000 m (Earth's mean radius)
+
+
+WHY HAVERSINE?
+==============
+
+On a grid, Manhattan distance is the perfect heuristic:
+  h(a, b) = |x₁ - x₂| + |y₁ - y₂|
+
+On a sphere, the equivalent is haversine distance. It gives
+the shortest possible path between two points — a great circle
+arc — which means it never overestimates. That makes it an
+ADMISSIBLE heuristic for A* on road networks.
+
+  Grid:   h_manhattan ≤ actual grid cost     → A* is optimal
+  Earth:  h_haversine ≤ actual road distance → A* is optimal
+
+The guarantee transfers perfectly.
+
+
+THE NAME
+========
+
+"Haversine" comes from "half versed sine":
+
+  hav(θ) = sin²(θ/2) = (1 − cos θ) / 2
+
+Introduced by James Inman in 1835 for navigation tables.
+Sailors needed to compute distances from celestial observations
+using only logarithm tables. The haversine formulation avoids
+subtraction of nearly-equal numbers (which destroys precision
+in the older spherical law of cosines), making it numerically
+stable for small distances.
+
+The same formula that guided ships across oceans in 1835 now
+guides pathfinding algorithms across road networks in this repo.
+
+
+IN CODE
+=======
+
+Python (this repo's scripts):
+  def manhattan_distance(x1, y1, x2, y2):
+      return abs(x1 - x2) + abs(y1 - y2)
+
+JavaScript (this repo's extension):
+  function haversineDistance(lat1, lon1, lat2, lon2) {
+      const R = 6_371_000;
+      const dLat = (lat2 - lat1) * Math.PI / 180;
+      const dLon = (lon2 - lon1) * Math.PI / 180;
+      const a = Math.sin(dLat/2)**2
+              + Math.cos(lat1 * Math.PI/180)
+              * Math.cos(lat2 * Math.PI/180)
+              * Math.sin(dLon/2)**2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+  }
+
+Same structure. Same guarantee. Different geometry.
+
+
+THE CONNECTION
+==============
+
+Repo 1 showed that REPRESENTATION has structure.
+Repo 2 showed that WAVES decompose signals.
+This repo shows that WAVES find paths — and haversine is
+the heuristic that makes it work on the real Earth.
+
+  Grid pathfinding (theory)  →  haversine  →  Road pathfinding (practice)
+
+The formula is the bridge.

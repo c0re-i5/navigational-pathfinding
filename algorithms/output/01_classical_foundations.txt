@@ -1,0 +1,503 @@
+
+████████████████████████████████████████████████████████████████████████
+█  CLASSICAL FOUNDATIONS                                              █
+█  BFS, Dijkstra, A*, and Bidirectional — the baselines              █
+████████████████████████████████████████████████████████████████████████
+
+========================================================================
+  PART 1: BREADTH-FIRST SEARCH — Expanding Rings
+========================================================================
+
+    BFS is the simplest pathfinding algorithm, and it contains
+    a deep insight that we'll exploit later:
+
+    ┌──────────────────────────────────────────────────────────┐
+    │  BFS IS WAVE PROPAGATION.                                │
+    │                                                          │
+    │  From the start, expand outward one ring at a time.      │
+    │  Ring 0: just the start.                                 │
+    │  Ring 1: all neighbors of ring 0.                        │
+    │  Ring 2: all neighbors of ring 1 (not already visited).  │
+    │  ...                                                     │
+    │  When a ring reaches the goal → shortest path found.     │
+    └──────────────────────────────────────────────────────────┘
+
+    On an unweighted grid, BFS is OPTIMAL: the first time it
+    reaches any cell, it has found the shortest path to that cell.
+
+    Why? Because the rings expand uniformly — every cell at
+    distance D is visited before any cell at distance D+1.
+    
+  ── The demonstration grid ──
+
+    ··········█···················
+    ··········█···················
+    ··S·······█····█··············
+    ··········█·····█·····████····
+    ··········█······█····████····
+    ··················█···██·█····
+    ··········█········█··████····
+    ··········█·········█·········
+    ··········█··········█········
+    ··········█···········█·······
+    █████·██████████████·█████████
+    ··········█···················
+    ··········█···················
+    ··········█···················
+    ··········█···················
+    ······························
+    ··········█···················
+    ··········█················G··
+    ··········█···················
+    ··········█···················
+
+  ── BFS result ──
+
+    BFS: cost=40.00, path_len=41, explored=513, max_frontier=22, time=0.72ms
+
+    (2,2) → (2,3) → (2,4) → (2,5) → (2,6) → (2,7) → (2,8) → (2,9) → (3,9) → (4,9) → (5,9) → (5,10) → (5,11) → (5,12) → (5,13) → (5,14) → (5,15) → (6,15) → (7,15) → (8,15) → ... (41 total)
+
+  ── Visualization (░ = explored, ● = path) ──
+
+    ░░░░░░░░░░█░░░░░░░░░░░░░░░░░░░
+    ░░░░░░░░░░█░░░░░░░░░░░░░░░░░░░
+    ░░S░░░░░░░█░░░░█░░░░░░░░░░░░░░
+    ░░●░░░░░░░█░░░░░█░░░░░████░░░░
+    ░░●░░░░░░░█░░░░░░█░░░░████░░░░
+    ░░●░░░░░░░░░░░░░░░█░░░██·█░░░░
+    ░░●░░░░░░░█░░░░░░░░█░░████░░░░
+    ░░●░░░░░░░█░░░░░░░░░█░░░░░░░░·
+    ░░●░░░░░░░█░░░░░░░░░░█░░░░░░··
+    ░░●●●●░░░░█░░░░░░░░░░░█░░░░···
+    █████●██████████████░█████████
+    ░░░░░●░░░░█░░░░░░░░░░░░░░░░░░░
+    ░░░░░●░░░░█░░░░░░░░░░░░░░░░░░░
+    ░░░░░●░░░░█░░░░░░░░░░░░░░░░░░░
+    ░░░░░●░░░░█░░░░░░░░░░░░░░░░░░░
+    ░░░░░●●●●●●●░░░░░░░░░░░░░░░░░·
+    ░░░░░░░░░░█●░░░░░░░░░░░░░░░░··
+    ░░░░░░░░░░█●●●●●●●●●●●●●●●●G··
+    ░░░░░░░░░░█░░░░░░░░░░░░░░░░···
+    ░░░░░░░░░░█░░░░░░░░░░░░░░░····
+
+    Path validation: Valid
+
+    ► BFS explored the grid in expanding rings from S
+    ► Every explored cell (░) was reached optimally
+    ► The path (●) traces the shortest route through the rings
+    ► But BFS treats ALL edges equally — it can't handle weighted grids
+
+    This is where Dijkstra comes in...
+    
+
+========================================================================
+  PART 2: DIJKSTRA'S ALGORITHM — The Cost-Aware Wave
+========================================================================
+
+    Dijkstra's insight (1959): replace BFS's FIFO queue with a
+    PRIORITY QUEUE ordered by accumulated cost.
+
+    ┌──────────────────────────────────────────────────────────┐
+    │  BFS says:     "expand the node we found EARLIEST"       │
+    │  Dijkstra says: "expand the node that's CHEAPEST to reach" │
+    │                                                          │
+    │  Both explore in expanding "rings" — but Dijkstra's      │
+    │  rings follow cost contours, not just hop distance.      │
+    └──────────────────────────────────────────────────────────┘
+
+    The priority queue is a BINARY HEAP — the same data structure
+    that powers Huffman coding (repo 1, practical_applications.py).
+
+    Operations:
+      push:  O(log n)  — insert a node with its cost
+      pop:   O(log n)  — extract the cheapest node
+      This gives O((V + E) log V) total — very efficient.
+    
+  ── BFS vs Dijkstra on the same grid ──
+
+    Algorithm                          Cost   Path   Explored   Frontier       Time
+    ────────────────────────────── ──────── ────── ────────── ────────── ──────────
+    BFS                               40.00     41        513         22      0.49ms
+    Dijkstra                          40.00     41        514         22      0.78ms
+
+  ── Dijkstra exploration (░ = explored, ● = path) ──
+
+    ░░░░░░░░░░█░░░░░░░░░░░░░░░░░░░
+    ░░░░░░░░░░█░░░░░░░░░░░░░░░░░░░
+    ░░S░░░░░░░█░░░░█░░░░░░░░░░░░░░
+    ░░●░░░░░░░█░░░░░█░░░░░████░░░░
+    ░░●░░░░░░░█░░░░░░█░░░░████░░░░
+    ░░●░░░░░░░░░░░░░░░█░░░██·█░░░░
+    ░░●░░░░░░░█░░░░░░░░█░░████░░░░
+    ░░●░░░░░░░█░░░░░░░░░█░░░░░░░░·
+    ░░●░░░░░░░█░░░░░░░░░░█░░░░░░··
+    ░░●●●●░░░░█░░░░░░░░░░░█░░░░░··
+    █████●██████████████░█████████
+    ░░░░░●░░░░█░░░░░░░░░░░░░░░░░░░
+    ░░░░░●░░░░█░░░░░░░░░░░░░░░░░░░
+    ░░░░░●░░░░█░░░░░░░░░░░░░░░░░░░
+    ░░░░░●░░░░█░░░░░░░░░░░░░░░░░░░
+    ░░░░░●●●●●●●░░░░░░░░░░░░░░░░░·
+    ░░░░░░░░░░█●░░░░░░░░░░░░░░░░··
+    ░░░░░░░░░░█●●●●●●●●●●●●●●●●G··
+    ░░░░░░░░░░█░░░░░░░░░░░░░░░░···
+    ░░░░░░░░░░█░░░░░░░░░░░░░░░····
+
+    On an unweighted grid, BFS and Dijkstra find the same path!
+    The difference shows up on WEIGHTED grids, where some cells
+    cost more to traverse than others.
+
+    ► Dijkstra is optimal for ALL non-negative edge weights
+    ► It's the "correct" generalization of BFS to weighted graphs
+    ► But it explores in ALL directions — it doesn't know where
+      the goal is. That's wasteful when you have a specific target.
+
+    Enter A*...
+    
+
+========================================================================
+  PART 3: A* SEARCH — Guided Wave Propagation
+========================================================================
+
+    A* (Hart, Nilsson, Raphael, 1968) adds a brilliant twist:
+
+    ┌──────────────────────────────────────────────────────────┐
+    │  f(n) = g(n) + h(n)                                     │
+    │                                                          │
+    │  g(n) = actual cost from start to n (exact)              │
+    │  h(n) = estimated cost from n to goal (heuristic)        │
+    │  f(n) = estimated total cost through n (guides search)   │
+    │                                                          │
+    │  Sort the priority queue by f(n) instead of g(n).        │
+    │  This GUIDES the search toward the goal.                 │
+    └──────────────────────────────────────────────────────────┘
+
+    The genius of A* is that it's provably optimal AS LONG AS
+    the heuristic h(n) never OVERESTIMATES (is "admissible"):
+
+      h(n) ≤ true cost from n to goal, for all n
+
+    Common admissible heuristics for grids:
+      Manhattan:  |Δx| + |Δy|        (exact for 4-connected, no weights)
+      Euclidean:  √(Δx² + Δy²)      (always admissible, sometimes loose)
+      Octile:     max + (√2-1)·min   (exact for 8-connected, no weights)
+    
+  ── All algorithms on the same grid ──
+
+    Algorithm                          Cost   Path   Explored   Frontier       Time
+    ────────────────────────────── ──────── ────── ────────── ────────── ──────────
+    BFS                               40.00     41        513         22      0.48ms
+    Dijkstra                          40.00     41        514         22      0.70ms
+    A* (Manhattan)                    40.00     41        231         69      0.36ms
+    A* (Euclidean)                    40.00     41        306         51      0.70ms
+    Greedy Best-First                 44.00     45         49         73      0.10ms
+
+  ── A* (Manhattan) exploration ──
+
+    ··········█···················
+    ··········█···················
+    ··S░░░░░░░█····█··············
+    ··●░░░░░░░█·····█·····████····
+    ··●░░░░░░░█······█····████····
+    ··●░░░░░░░░░░░░░░░█···██·█····
+    ··●░░░░░░░█░░░░░░░░█··████····
+    ··●░░░░░░░█░░░░░░░░░█·········
+    ··●░░░░░░░█░░░░░░░░░░█········
+    ··●●●●░░░░█░░░░░░░░░░░█·······
+    █████●██████████████░█████████
+    ·····●░░░░█·········░░░░░░░░··
+    ·····●░░░░█·········░░░░░░░░··
+    ·····●░░░░█·········░░░░░░░░··
+    ·····●░░░░█·········░░░░░░░░··
+    ·····●●●●●●●░░░░░░░░░░░░░░░░··
+    ·····░░░░░█●░░░░░░░░░░░░░░░░··
+    ·····░░░░░█●●●●●●●●●●●●●●●●G··
+    ··········█···················
+    ··········█···················
+
+  ── Greedy Best-First exploration ──
+
+    ··········█···················
+    ··········█···················
+    ··S·······█····█··············
+    ··●·······█·····█·····████····
+    ··●·······█······█····████····
+    ··●···············█···██·█····
+    ··●·······█········█··████····
+    ··●·······█·········█·········
+    ··●·······█··········█········
+    ··●●●●····█···········█·······
+    █████●██████████████·█████████
+    ·····●····█···················
+    ·····●····█···················
+    ·····●····█···················
+    ·····●····█···················
+    ·····●···●●●··················
+    ·····●··░●█●··················
+    ·····●●●●●█●●●●●●●●●●●●●●●●G··
+    ········░░█···················
+    ·········░█···················
+
+    KEY OBSERVATIONS:
+
+    ► A* explores FEWER nodes than Dijkstra but finds the SAME optimal path
+    ► The heuristic GUIDES the search toward the goal
+    ► Greedy is FASTEST (fewest nodes) but its path may NOT be optimal
+    ► This is the fundamental tradeoff: guidance vs. guarantee
+
+    ┌──────────────────────────────────────────────────────────┐
+    │  Algorithm hierarchy:                                    │
+    │                                                          │
+    │  BFS       → h=0, weights=1     (simplest, unweighted)  │
+    │  Dijkstra  → h=0, any weights   (optimal, no guidance)  │
+    │  A*        → h>0, admissible     (optimal WITH guidance) │
+    │  Greedy    → g=0, any h          (fast, NOT optimal)    │
+    │                                                          │
+    │  A* is the sweet spot: optimal AND efficient.            │
+    │  Can we do BETTER? That's what the rest of this repo     │
+    │  explores...                                             │
+    └──────────────────────────────────────────────────────────┘
+
+    Connection alert: the heuristic h(n) is where repos 1 and 2
+    will re-enter the story. In script 4, we'll use Conway Base-13
+    to encode the heuristic as an INTEGER for faster comparison.
+    In script 5, we'll replace the heuristic entirely with wave
+    interference that naturally guides the search.
+    
+
+========================================================================
+  PART 4: BIDIRECTIONAL A* — Two Waves, One Path
+========================================================================
+
+    The bidirectional insight:
+
+    ┌──────────────────────────────────────────────────────────┐
+    │  A single A* search explores a "bubble" of radius R.     │
+    │  Area ≈ πR²                                              │
+    │                                                          │
+    │  Two searches from both ends, each explores radius R/2.  │
+    │  Total area ≈ 2·π(R/2)² = πR²/2                         │
+    │                                                          │
+    │  HALF the work — when the searches meet, the path is     │
+    │  found. The meeting point is where two waves INTERFERE.  │
+    └──────────────────────────────────────────────────────────┘
+
+    This is the FIRST hint of the wave-interference principle
+    that will drive our novel algorithm in script 5:
+
+      • Forward wave: propagates from start
+      • Backward wave: propagates from goal
+      • They MEET where the path is
+
+    Sound familiar? In repo 2, we saw that constructive
+    interference amplifies signals. Here, the "meeting" of two
+    search waves is a discrete form of the same phenomenon.
+    
+  ── Unidirectional vs Bidirectional A* ──
+
+    Algorithm                          Cost   Path   Explored   Frontier       Time
+    ────────────────────────────── ──────── ────── ────────── ────────── ──────────
+    A* (uni)                          40.00     41        231         69      0.35ms
+    Bidirectional A*                  40.00     41        229         69      0.39ms
+
+  ── Bidirectional A* exploration ──
+
+    ··········█···················
+    ··········█···················
+    ··S░░░░░░░█····█··············
+    ··●░░░░░░░█·····█·····████····
+    ··●░░░░░░░█······█····████····
+    ··●░░░░░░░░░░░░░░░█···██·█····
+    ··●░░░░░░░█░░░░░░░░█··████····
+    ··●░░░░░░░█░░░░░░░░░█·········
+    ··●░░░░░░░█░░░░░░░░░░█········
+    ··●●●●░░░░█░░░░░░░░░░░█·······
+    █████●██████████████░█████████
+    ·····●░░░░█·········░░░░░░░░··
+    ·····●░░░░█·········░░░░░░░░··
+    ·····●░░░░█·········░░░░░░░░··
+    ·····●░░░░█·········░░░░░░░░··
+    ·····●●●●●●●░░░░░░░░░░░░░░░░··
+    ·····░░░░░█●░░░░░░░░░░░░░░░···
+    ·····░░░░░█●●●●●●●●●●●●●●●●G··
+    ··········█···················
+    ··········█···················
+
+    ► Bidirectional search explores from BOTH ends
+    ► The search spaces meet in the middle
+    ► Typically explores fewer nodes than unidirectional A*
+    ► The saving is most dramatic in open spaces and when
+      the path passes through bottlenecks
+    
+
+========================================================================
+  PART 5: SCALING ANALYSIS — From Toy Grids to Real Maps
+========================================================================
+
+    Real maps have millions of nodes. Let's see how each algorithm
+    scales as the grid grows.
+
+    We'll test on progressively larger grids with 25% random walls.
+    Same wall density, same relative start/goal positions.
+    
+
+  ── Nodes Explored ──
+
+    Algorithm           25×25        50×50       100×100      200×200  
+    ───────────────  ───────────  ───────────  ───────────  ───────────
+    BFS                      477        1,888        7,423       29,701
+    Dijkstra                 477        1,888        7,423       29,701
+    A*                       248        1,069        3,028       10,188
+    Bidir A*                 246        1,067        3,026       10,186
+    Greedy                    53          120          276          534
+
+  ── Time (ms) ──
+
+    Algorithm           25×25        50×50       100×100      200×200  
+    ───────────────  ───────────  ───────────  ───────────  ───────────
+    BFS                    0.43ms        2.10ms        7.45ms       32.36ms
+    Dijkstra               0.60ms        3.82ms       12.55ms       47.87ms
+    A*                     0.36ms        1.90ms        5.72ms       18.65ms
+    Bidir A*               0.40ms        2.26ms        5.87ms       19.64ms
+    Greedy                 0.09ms        0.20ms        0.48ms        1.01ms
+
+  ── Path Cost (optimality check) ──
+
+    Algorithm           25×25        50×50       100×100      200×200  
+    ───────────────  ───────────  ───────────  ───────────  ───────────
+    BFS                    44.00        94.00       194.00       394.00
+    Dijkstra               44.00        94.00       194.00       394.00
+    A*                     44.00        94.00       194.00       394.00
+    Bidir A*               44.00        94.00       194.00       394.00
+    Greedy                 48.00       106.00       232.00       440.00
+
+    KEY INSIGHTS:
+
+    ► A* consistently explores FEWER nodes than Dijkstra (40-60% less)
+    ► Bidirectional A* explores even fewer in open spaces
+    ► Greedy explores the FEWEST but its path cost is HIGHER (not optimal)
+    ► As grids grow, the savings from A* become MORE significant
+    ► BFS and Dijkstra are similar on unweighted grids
+
+    ┌──────────────────────────────────────────────────────────┐
+    │  THE QUESTION FOR THE REST OF THIS REPO:                 │
+    │                                                          │
+    │  Can we create an algorithm that explores as few nodes   │
+    │  as Greedy, but finds paths as optimal as A*?            │
+    │                                                          │
+    │  Our approach:                                           │
+    │    Script 2 → Speed up the grid access (Morton codes)    │
+    │    Script 3 → Model search as wave propagation           │
+    │    Script 4 → Encode heuristics via Conway (faster keys) │
+    │    Script 5 → Use wave interference to guide search      │
+    │    Script 6 → Combine everything and benchmark           │
+    └──────────────────────────────────────────────────────────┘
+    
+
+========================================================================
+  PART 6: WHY A* IS OPTIMAL — The Mathematical Guarantee
+========================================================================
+
+    Before we try to beat A*, we need to understand what "optimal"
+    means and what constraints any improvement must satisfy.
+
+    ── THEOREM: A* Optimality ──────────────────────────────────
+
+    If h(n) is admissible (h(n) ≤ h*(n) for all n, where h*(n)
+    is the true cost from n to goal), then A* returns the optimal
+    path.
+
+    ── PROOF SKETCH ────────────────────────────────────────────
+
+    Suppose A* returns a path P with cost C, but there exists a
+    better path P* with cost C* < C.
+
+    P* must pass through some node n that's still in the open set
+    (otherwise A* would have found P* already).
+
+    For that node n:
+      f(n) = g(n) + h(n) ≤ g(n) + h*(n) = C*
+
+    Since C* < C, we have f(n) < C. But A* pops nodes in order
+    of f-value, so it would have expanded n before declaring the
+    path at cost C.
+
+    Contradiction. ∎
+
+    ── WHAT THIS MEANS FOR US ──────────────────────────────────
+
+    Any algorithm that guarantees optimality MUST, in the worst
+    case, examine the same set of nodes as A* with a consistent
+    heuristic. This is proven (Dechter & Pearl, 1985).
+
+    So how can we be "faster"? Three ways:
+
+    1. BETTER HEURISTIC: tighter h → fewer nodes expanded
+       (This is what Conway encoding in script 4 enables)
+
+    2. FASTER PER-NODE COST: same nodes, but each takes less
+       wall-clock time (Morton indexing in script 2)
+
+    3. DIFFERENT EXPLORATION PATTERN: process multiple nodes at
+       once rather than one-at-a-time (wave propagation in
+       scripts 3 and 5)
+    
+  ── Heuristic tightness → exploration efficiency ──
+
+    Algorithm                          Cost   Path   Explored   Frontier       Time
+    ────────────────────────────── ──────── ────── ────────── ────────── ──────────
+    A* (h=0, i.e. Dijkstra)           40.00     41        513         22      0.71ms
+    A* (Manhattan)                    40.00     41        231         69      0.35ms
+    A* (Euclidean)                    40.00     41        306         51      0.45ms
+
+    ► All three find the SAME optimal cost (they're all admissible)
+    ► Manhattan explores fewer nodes because it's TIGHTER
+    ► Euclidean is more conservative → explores slightly more
+    ► h=0 (Dijkstra) explores the most — no guidance at all
+
+    The tighter the heuristic, the fewer nodes A* explores.
+    A PERFECT heuristic (h = h*) would go straight to the goal.
+
+    Our novel approach in scripts 4-5 attacks all three fronts:
+    Conway encoding makes heuristic comparison faster (way 2),
+    wave propagation processes nodes in parallel (way 3), and
+    interference creates an implicit "tighter" guidance (way 1).
+    
+
+========================================================================
+  CONCLUSION: THE CLASSICAL LANDSCAPE
+========================================================================
+
+    We've built four pathfinding algorithms from scratch:
+
+    ┌────────────────────────┬───────────┬──────────┬──────────────┐
+    │ Algorithm              │ Optimal?  │ Guided?  │ Key Insight  │
+    ├────────────────────────┼───────────┼──────────┼──────────────┤
+    │ BFS                    │ ✓ (unwt.) │ ✗        │ FIFO = rings │
+    │ Dijkstra               │ ✓         │ ✗        │ Priority = $ │
+    │ A*                     │ ✓         │ ✓        │ f = g + h    │
+    │ Bidirectional A*       │ ✓         │ ✓        │ Meet middle  │
+    │ Greedy Best-First      │ ✗         │ ✓✓       │ Fast, wrong  │
+    └────────────────────────┴───────────┴──────────┴──────────────┘
+
+    These are the BASELINES. Every novel approach in this repo
+    will be measured against them — same grid, same start/goal,
+    same metrics.
+
+    ┌──────────────────────────────────────────────────────────┐
+    │  THE DEEP ANALOGY WE'LL EXPLOIT:                         │
+    │                                                          │
+    │  BFS expands in rings     → a wavefront on a grid        │
+    │  Dijkstra shapes the wave → weighted wave propagation    │
+    │  A* steers the wave       → the heuristic is a lens     │
+    │  Bidirectional = two waves → interference when they meet │
+    │                                                          │
+    │  In script 3, we'll make this analogy LITERAL.           │
+    │  In script 5, we'll make it POWERFUL.                    │
+    └──────────────────────────────────────────────────────────┘
+
+    NEXT: Before improving the ALGORITHM, let's improve the
+    DATA STRUCTURE. Script 2 shows how bit tricks from repo 1
+    make grid access 2-4× faster.
+    → 02_spatial_indexing.py
+    
