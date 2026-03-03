@@ -79,17 +79,17 @@
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    A* (Tuples)                       40.00     41        231         69      0.36ms
-    A* Conway Basic                   40.00     41         51         78      0.12ms
-    A* Conway Spatial                 40.00     41         42         53      0.27ms
+    A* (Tuples)                       40.00     41        231         69      0.35ms
+    A* Conway Basic                   40.00     41         51         78      0.16ms
+    A* Conway Spatial                 40.00     41         42         53      0.11ms
 
   ── Larger grid benchmark ──
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    A* (Tuples)                      194.00    195      3,028        416      6.38ms
-    A* Conway Basic                  194.00    195        563        346      1.11ms
-    A* Conway Spatial                194.00    195      2,351      1,157      5.36ms
+    A* (Tuples)                      194.00    195      3,028        416      6.11ms
+    A* Conway Basic                  194.00    195        563        346      1.02ms
+    A* Conway Spatial                194.00    195      2,351      1,157      5.13ms
 
     ► All three find the SAME optimal path and cost
     ► Conway keys eliminate tuple comparison overhead
@@ -132,9 +132,9 @@
     
       Size       A* Heap     A* Bucket     Speedup  Same Cost?
     ──────  ────────────  ────────────  ──────────  ──────────
-       50²        1.75ms        0.43ms       4.10×           ✓
-      100²        5.16ms        3.06ms       1.69×           ✓
-      150²        0.08ms        0.89ms       0.09×           ✗
+       50²        1.79ms        0.38ms       4.74×           ✓
+      100²        5.79ms        3.15ms       1.84×           ✓
+      150²        0.07ms        0.89ms       0.08×           ✗
 
     ► Bucket queue achieves the same optimal cost
     ► O(1) push/pop vs O(log n) — the difference compounds
@@ -229,11 +229,11 @@
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    Dijkstra                         194.00    195      7,423         96     11.43ms
-    A* Tuples                        194.00    195      3,028        416      5.80ms
-    A* Conway Basic                  194.00    195        563        346      1.01ms
-    A* Conway Spatial                194.00    195      2,351      1,157      5.42ms
-    A* Bucket Queue                  194.00    195      1,334        676      2.89ms
+    Dijkstra                         194.00    195      7,423         96     11.26ms
+    A* Tuples                        194.00    195      3,028        416      5.09ms
+    A* Conway Basic                  194.00    195        563        346      0.98ms
+    A* Conway Spatial                194.00    195      2,351      1,157      5.10ms
+    A* Bucket Queue                  194.00    195      1,334        676      2.72ms
 
     All algorithms find same optimal cost? ✓
     Optimal cost: 194.00

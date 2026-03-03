@@ -529,8 +529,9 @@ function surgeSearch(graph, start, goal) {
       if (ng + hx >= bestGoalCost) continue;
       if (ng < (gA.get(nx) ?? Infinity)) {
         gA.set(nx, ng); fromA.set(nx, nd);
-        if (clA.has(nx)) clA.delete(nx);  // re-open if closed with worse g
-        heapA.push(ng + w * hx, nx);
+        if (!clA.has(nx)) {
+          heapA.push(ng + w * hx, nx);
+        }
       }
     }
   }
@@ -1145,6 +1146,456 @@ function waveInterferenceSearch(graph, start, goal) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
+// Quantum Corridor Collapse — Multi-Resolution Spatial Search
+// ═══════════════════════════════════════════════════════════════════════
+//
+// Inspired by quantum wavefunction collapse. The search space starts in
+// "superposition" — all road segments are candidates. Through successive
+// observations (search phases at decreasing resolution), the wavefunction
+// collapses onto the optimal path corridor.
+//
+// Phase 1 (SUPERPOSITION): Greedy sprint across the full graph. Cheap
+//   heuristic-weighted search "observes" an approximate path through the
+//   probability space. This is the first measurement — it picks a rough
+//   corridor but doesn't commit to exact roads.
+//
+// Phase 2 (PARTIAL COLLAPSE): A* restricted to a wide spatial corridor
+//   around the Phase 1 path. Nodes outside the corridor are "collapsed
+//   away" — their probability amplitude drops to zero. The corridor is
+//   defined by haversine distance (% of straight-line distance).
+//
+// Phase 3 (FULL COLLAPSE): Tighten the corridor around Phase 2's improved
+//   path and run A* again. The wavefunction has now collapsed to a narrow
+//   band of road segments. This final observation yields the path.
+//
+// Fallback: If any corridor is too tight (search fails), widen or fall
+//   back to unrestricted A*. Guarantees a result.
+//
+// The spatial bucketing system lets us efficiently test "is this node
+// inside the corridor?" using lat/lng grid cells.
+// ═══════════════════════════════════════════════════════════════════════
+
+function quantumCorridorCollapse(graph, start, goal) {
+  const straightLine = graph.heuristic(start, goal);
+  if (straightLine === 0) {
+    return buildResult('Quantum Corridor', new Map([[start, null]]), start, 0, []);
+  }
+
+  const explorationOrder = [];
+  const BUCKET_SIZE = 0.002;  // ~222m lat/lng spatial hash buckets
+
+  // ── Spatial index ──
+  // Hash all graph nodes into lat/lng buckets for fast corridor queries
+  const buckets = new Map();
+  for (const [id, pos] of graph.nodes) {
+    const key = Math.floor(pos.lat / BUCKET_SIZE) + ',' + Math.floor(pos.lng / BUCKET_SIZE);
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(id);
+  }
+
+  // Find all graph nodes within `radius` meters of a point
+  function nodesInRadius(lat, lng, radius) {
+    const result = new Set();
+    const degLat = radius / 111000;
+    const cosLat = Math.cos(lat * Math.PI / 180);
+    const degLng = radius / (111000 * (cosLat || 0.001));
+    const minBx = Math.floor((lat - degLat) / BUCKET_SIZE);
+    const maxBx = Math.floor((lat + degLat) / BUCKET_SIZE);
+    const minBy = Math.floor((lng - degLng) / BUCKET_SIZE);
+    const maxBy = Math.floor((lng + degLng) / BUCKET_SIZE);
+    for (let bx = minBx; bx <= maxBx; bx++) {
+      for (let by = minBy; by <= maxBy; by++) {
+        const nodes = buckets.get(bx + ',' + by);
+        if (!nodes) continue;
+        for (const id of nodes) {
+          const p = graph.nodes.get(id);
+          if (haversineDistance(lat, lng, p.lat, p.lng) <= radius) {
+            result.add(id);
+          }
+        }
+      }
+    }
+    return result;
+  }
+
+  // Build corridor: union of nodes within `radius` of sampled path nodes
+  function buildCorridor(path, radius) {
+    const corridor = new Set();
+    const step = Math.max(1, Math.floor(path.length / 120));
+    for (let i = 0; i < path.length; i += step) {
+      const pos = graph.nodes.get(path[i]);
+      if (!pos) continue;
+      for (const id of nodesInRadius(pos.lat, pos.lng, radius)) corridor.add(id);
+    }
+    // Always include last node, start, and goal
+    const lastPos = graph.nodes.get(path[path.length - 1]);
+    if (lastPos) {
+      for (const id of nodesInRadius(lastPos.lat, lastPos.lng, radius)) corridor.add(id);
+    }
+    corridor.add(start);
+    corridor.add(goal);
+    return corridor;
+  }
+
+  // ── Phase 1: Superposition — Greedy sprint ──
+  // Observe the full search space with a cheap heuristic-driven search.
+  // The greedy weighting (0.1 * g + h) beelines toward the goal,
+  // producing a fast but suboptimal path that defines the corridor.
+
+  const greedyFrom = new Map();
+  greedyFrom.set(start, null);
+  const greedyClosed = new Set();
+  const greedyHeap = new MinHeap();
+  greedyHeap.push(straightLine, start);
+  const greedyG = new Map();
+  greedyG.set(start, 0);
+
+  let greedyPath = null;
+  const maxGreedy = Math.min(graph.nodeCount || 100000, 80000);
+
+  for (let i = 0; i < maxGreedy && greedyHeap.size > 0; i++) {
+    const { value: node } = greedyHeap.pop();
+    if (greedyClosed.has(node)) continue;
+    greedyClosed.add(node);
+
+    const g = greedyG.get(node) ?? Infinity;
+    explorationOrder.push({ node, from: greedyFrom.get(node), phase: 'coarse' });
+
+    if (node === goal) {
+      greedyPath = [];
+      let c = goal;
+      while (c !== null && c !== undefined) { greedyPath.push(c); c = greedyFrom.get(c) ?? null; }
+      greedyPath.reverse();
+      break;
+    }
+
+    for (const { node: next, cost: ec } of graph.getNeighbors(node)) {
+      if (greedyClosed.has(next)) continue;
+      const ng = g + ec;
+      if (ng < (greedyG.get(next) ?? Infinity)) {
+        greedyG.set(next, ng);
+        greedyFrom.set(next, node);
+        greedyHeap.push(0.1 * ng + graph.heuristic(next, goal), next);
+      }
+    }
+  }
+
+  if (!greedyPath) {
+    return noPathResult('Quantum Corridor', explorationOrder);
+  }
+
+  // ── Corridor A* — used by Phase 2 and Phase 3 ──
+  // Standard A* but restricted to a spatial corridor set.
+  // Pass null for corridor to run unrestricted (fallback).
+
+  function corridorAStar(corridor, phase) {
+    const gCost = new Map(), cameFrom = new Map();
+    gCost.set(start, 0);
+    cameFrom.set(start, null);
+    const closed = new Set();
+    const heap = new MinHeap();
+    heap.push(graph.heuristic(start, goal), start);
+
+    while (heap.size > 0) {
+      const { value: node } = heap.pop();
+      if (closed.has(node)) continue;
+      closed.add(node);
+
+      const g = gCost.get(node);
+      explorationOrder.push({ node, from: cameFrom.get(node), phase });
+
+      if (node === goal) {
+        const path = [];
+        let c = goal;
+        while (c !== null && c !== undefined) { path.push(c); c = cameFrom.get(c) ?? null; }
+        path.reverse();
+        return { found: true, path, cost: g };
+      }
+
+      for (const { node: next, cost: ec } of graph.getNeighbors(node)) {
+        if (closed.has(next)) continue;
+        if (corridor && !corridor.has(next) && next !== goal) continue;
+
+        const ng = g + ec;
+        if (ng < (gCost.get(next) ?? Infinity)) {
+          gCost.set(next, ng);
+          cameFrom.set(next, node);
+          heap.push(ng + graph.heuristic(next, goal), next);
+        }
+      }
+    }
+    return { found: false };
+  }
+
+  // ── Phase 2: Partial collapse — Wide corridor A* ──
+  const wideRadius = Math.max(straightLine * 0.15, 300); // 15% of distance, min 300m
+  const wideCorridor = buildCorridor(greedyPath, wideRadius);
+
+  const phase2 = corridorAStar(wideCorridor, 'medium');
+
+  if (phase2.found) {
+    // ── Phase 3: Full collapse — Tight corridor A* ──
+    const tightRadius = Math.max(straightLine * 0.05, 150); // 5% of distance, min 150m
+    const tightCorridor = buildCorridor(phase2.path, tightRadius);
+
+    const phase3 = corridorAStar(tightCorridor, 'fine');
+
+    if (phase3.found) {
+      return {
+        path: phase3.path,
+        cost: phase3.cost,
+        explored: explorationOrder.length,
+        explorationOrder,
+        algorithm: 'Quantum Corridor'
+      };
+    }
+
+    // Tight corridor failed — return Phase 2 result
+    return {
+      path: phase2.path,
+      cost: phase2.cost,
+      explored: explorationOrder.length,
+      explorationOrder,
+      algorithm: 'Quantum Corridor'
+    };
+  }
+
+  // Wide corridor failed — fall back to unrestricted A*
+  const fallback = corridorAStar(null, 'fallback');
+  if (fallback.found) {
+    return {
+      path: fallback.path,
+      cost: fallback.cost,
+      explored: explorationOrder.length,
+      explorationOrder,
+      algorithm: 'Quantum Corridor'
+    };
+  }
+
+  return noPathResult('Quantum Corridor', explorationOrder);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Entangled Frontier Amplification — Bidirectional with Quantum Register
+// ═══════════════════════════════════════════════════════════════════════
+//
+// Two search frontiers (forward from start, backward from goal) are
+// "quantum entangled" through a shared spatial register. When one
+// frontier explores a spatial region, that information is instantly
+// available to the other frontier — like entangled particles sharing
+// state across distance.
+//
+// SPATIAL REGISTER: The road network is divided into lat/lng buckets.
+//   Each bucket stores the best g-cost reached by each frontier.
+//   This is the "quantum channel" between frontiers.
+//
+// ENTANGLEMENT: When expanding a node, we check the spatial register
+//   for the opposite frontier's data in this region. If the opposite
+//   frontier has explored nearby, the node gets a priority boost —
+//   it's in a "high-probability" region where the frontiers are
+//   converging.
+//
+// GROVER AMPLIFICATION: Every N expansions, we apply a Grover-style
+//   amplitude amplification step. Nodes with high entanglement get
+//   quadratically boosted (amplitude²), while low-entanglement nodes
+//   are suppressed. This is analogous to Grover's algorithm iterating
+//   the oracle: each round concentrates probability mass on the
+//   target state (optimal path nodes).
+//
+// The result is a bidirectional search that naturally focuses on the
+// corridor where both frontiers agree — the quantum-entangled meeting
+// zone.
+// ═══════════════════════════════════════════════════════════════════════
+
+function entangledFrontierAmplification(graph, start, goal) {
+  if (start === goal) {
+    return buildResult('Entangled Frontier', new Map([[start, null]]), start, 0, []);
+  }
+
+  const explorationOrder = [];
+  const straightLine = graph.heuristic(start, goal);
+
+  const AMPLIFY_INTERVAL = 50;   // Grover amplification every N expansions
+  const ENTANGLE_BOOST = 0.15;   // How much entanglement reduces h-cost
+  const BUCKET_DEG = 0.003;      // Spatial register bucket size (~333m)
+
+  // ── Spatial Entanglement Register ──
+  // Maps spatial bucket → { fwd: min_g_cost, bwd: min_g_cost }
+  const register = new Map();
+
+  function bucketKey(nodeId) {
+    const pos = graph.nodes.get(nodeId);
+    if (!pos) return '0,0';
+    return Math.floor(pos.lat / BUCKET_DEG) + ',' + Math.floor(pos.lng / BUCKET_DEG);
+  }
+
+  function updateRegister(nodeId, direction, gCost) {
+    const key = bucketKey(nodeId);
+    if (!register.has(key)) register.set(key, { fwd: Infinity, bwd: Infinity });
+    const entry = register.get(key);
+    if (direction === 'fwd') {
+      entry.fwd = Math.min(entry.fwd, gCost);
+    } else {
+      entry.bwd = Math.min(entry.bwd, gCost);
+    }
+  }
+
+  function getEntanglement(nodeId, direction) {
+    // Returns 0–1: how well the opposite frontier has explored this region.
+    // High entanglement = opposite frontier is nearby = promising region.
+    const key = bucketKey(nodeId);
+    const entry = register.get(key);
+    if (!entry) return 0;
+    const oppositeG = direction === 'fwd' ? entry.bwd : entry.fwd;
+    if (oppositeG === Infinity) return 0;
+    // Linear decay: strength 1 near opposite start, 0 at straight-line distance
+    const ratio = oppositeG / Math.max(straightLine, 1);
+    return Math.max(0, 1 - ratio);
+  }
+
+  // ── Bidirectional A* state ──
+  const gF = new Map(), gB = new Map();
+  const fromF = new Map(), fromB = new Map();
+  const closedF = new Set(), closedB = new Set();
+
+  gF.set(start, 0); fromF.set(start, null);
+  gB.set(goal, 0);  fromB.set(goal, null);
+
+  const heapF = new MinHeap(), heapB = new MinHeap();
+  heapF.push(straightLine, start);
+  heapB.push(straightLine, goal);
+
+  let bestCost = Infinity;
+  let meetingNode = null;
+  let expandCount = 0;
+
+  function expandNode(heap, gMap, fromMap, closed, otherG, direction) {
+    if (heap.size === 0) return false;
+
+    const { value: node } = heap.pop();
+    if (closed.has(node)) return true;
+
+    const g = gMap.get(node);
+    if (g === undefined) return true;
+
+    closed.add(node);
+    const phase = direction === 'fwd' ? 'forward' : 'backward';
+    explorationOrder.push({ node, from: fromMap.get(node), phase });
+
+    // Update entanglement register
+    updateRegister(node, direction, g);
+
+    // Check for meeting
+    if (otherG.has(node)) {
+      const total = g + otherG.get(node);
+      if (total < bestCost) {
+        bestCost = total;
+        meetingNode = node;
+      }
+    }
+
+    // Pruning: g + h cannot beat current best
+    const target = direction === 'fwd' ? goal : start;
+    if (g + graph.heuristic(node, target) >= bestCost) return true;
+
+    for (const { node: next, cost: ec } of graph.getNeighbors(node)) {
+      const ng = g + ec;
+      if (ng < (gMap.get(next) ?? Infinity)) {
+        gMap.set(next, ng);
+        fromMap.set(next, node);
+        if (closed.has(next)) closed.delete(next);  // re-open with better g
+
+        const h = graph.heuristic(next, target);
+        const entanglement = getEntanglement(next, direction);
+        // Entangled priority: reduce heuristic cost for promising regions
+        const priority = ng + h * (1 - ENTANGLE_BOOST * entanglement);
+        heap.push(priority, next);
+      }
+    }
+    return true;
+  }
+
+  // ── Grover Amplification ──
+  // Drain and rebuild heap with amplified priorities.
+  // Entanglement is squared (Grover oracle): high-amplitude nodes get
+  // quadratically boosted, low-amplitude nodes are suppressed.
+
+  function groverAmplify(heap, gMap, closed, direction) {
+    const target = direction === 'fwd' ? goal : start;
+    const entries = [];
+
+    while (heap.size > 0) {
+      const { value: node } = heap.pop();
+      if (closed.has(node)) continue;
+      const g = gMap.get(node);
+      if (g === undefined) continue;
+      if (g + graph.heuristic(node, target) >= bestCost) continue; // prune
+      entries.push({ node, g });
+    }
+
+    for (const { node, g } of entries) {
+      const h = graph.heuristic(node, target);
+      const entanglement = getEntanglement(node, direction);
+      // Grover: square the amplitude for quadratic speedup
+      const amp = entanglement * entanglement;
+      const priority = g + h * (1 - ENTANGLE_BOOST * 2 * amp);
+      heap.push(priority, node);
+    }
+  }
+
+  // ── Main search loop ──
+  const maxExpansions = (graph.nodeCount || 100000) * 2;
+
+  while (expandCount < maxExpansions && (heapF.size > 0 || heapB.size > 0)) {
+    // Forward step
+    if (heapF.size > 0) {
+      expandNode(heapF, gF, fromF, closedF, gB, 'fwd');
+      expandCount++;
+    }
+    // Backward step
+    if (heapB.size > 0) {
+      expandNode(heapB, gB, fromB, closedB, gF, 'bwd');
+      expandCount++;
+    }
+
+    // Periodic Grover amplification
+    if (expandCount % AMPLIFY_INTERVAL === 0 && expandCount > 0) {
+      groverAmplify(heapF, gF, closedF, 'fwd');
+      groverAmplify(heapB, gB, closedB, 'bwd');
+    }
+
+    // Convergence check: both heaps' min priority exceeds best known cost
+    if (bestCost < Infinity) {
+      const minF = heapF.peek() ? heapF.peek().priority : Infinity;
+      const minB = heapB.peek() ? heapB.peek().priority : Infinity;
+      if (minF >= bestCost && minB >= bestCost) break;
+    }
+  }
+
+  if (meetingNode === null) {
+    return noPathResult('Entangled Frontier', explorationOrder);
+  }
+
+  // Reconstruct: forward start→meeting, backward goal→meeting
+  const pathFwd = [];
+  let c = meetingNode;
+  while (c !== null && c !== undefined) { pathFwd.push(c); c = fromF.get(c) ?? null; }
+  pathFwd.reverse();
+
+  const pathBwd = [];
+  c = fromB.get(meetingNode) ?? null;
+  while (c !== null && c !== undefined) { pathBwd.push(c); c = fromB.get(c) ?? null; }
+
+  return {
+    path: [...pathFwd, ...pathBwd],
+    cost: bestCost,
+    explored: explorationOrder.length,
+    explorationOrder,
+    algorithm: 'Entangled Frontier'
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════════════
 // Algorithm dispatcher
 // ═══════════════════════════════════════════════════════════════════════
 
@@ -1159,6 +1610,8 @@ function runAlgorithm(algorithmId, graph, start, goal) {
     case 'greedy':           return greedySearch(graph, start, goal);
     case 'wave-interference': return waveInterferenceSearch(graph, start, goal);
     case 'phased-wave':      return phasedWaveInterferometry(graph, start, goal);
+    case 'qcc':              return quantumCorridorCollapse(graph, start, goal);
+    case 'efa':              return entangledFrontierAmplification(graph, start, goal);
     default:                 return astarSearch(graph, start, goal);
   }
 }

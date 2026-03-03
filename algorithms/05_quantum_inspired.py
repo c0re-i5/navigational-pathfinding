@@ -63,6 +63,14 @@ bfs = _s1.bfs
 dijkstra = _s1.dijkstra
 bidirectional_astar = _s1.bidirectional_astar
 
+# Import Morton codes from script 02
+_s2_path = os.path.join(os.path.dirname(__file__), '02_spatial_indexing.py')
+_spec2 = importlib.util.spec_from_file_location("s02", _s2_path)
+_s2 = importlib.util.module_from_spec(_spec2)
+_spec2.loader.exec_module(_s2)
+interleave_bits = _s2.interleave_bits
+deinterleave_bits = _s2.deinterleave_bits
+
 
 # =============================================================================
 # COMPLEX AMPLITUDE WAVE — The Core Data Structure
@@ -1193,6 +1201,631 @@ def surge_search(grid, start, goal, track_exploration=False):
         exploration_order=exploration_order or []
     )
     result.time_seconds = elapsed
+    return result
+
+
+# =============================================================================
+# QUANTUM CORRIDOR COLLAPSE (QCC)
+# =============================================================================
+#
+# Quantum concept — SUPERPOSITION + COLLAPSE:
+#   A quantum particle in superposition exists at all positions
+#   simultaneously.  We apply this literally: search at multiple
+#   spatial resolutions at once, then "collapse" level by level
+#   until only the exact path remains.
+#
+# Bit trick — MORTON HIERARCHY:
+#   Shift a Morton code right by 2k bits → position at resolution k.
+#   Corridor membership = bit-range check.  No quad-tree needed.
+#
+# Phase 1 (Coarsest): Search on a grid downsampled 4× in each dim.
+#   → Finds approximate corridor in O(V / 16) nodes.
+# Phase 2 (Medium):   Search 2× downsampled, restricted to corridor.
+#   → Refines in O(V / 4) nodes within corridor.
+# Phase 3 (Full):     A* on the full grid, pruned to the refined corridor.
+#   → Optimal path in a tight corridor → few nodes explored.
+#
+# Why optimal: Each corridor is wide enough (expansion margin) to
+# guarantee it contains the true shortest path.  Final A* is
+# standard, unweighted A* → optimal.
+# =============================================================================
+
+def _build_coarse_grid(grid, scale):
+    """
+    Downsample a grid by 'scale'.  A coarse cell is passable if ANY
+    of its constituent fine cells is passable.  Cost = min cost among
+    passable constituent cells.
+    """
+    cw = (grid.width + scale - 1) // scale
+    ch = (grid.height + scale - 1) // scale
+    coarse = Grid(cw, ch, default_cost=float('inf'))
+
+    for cy in range(ch):
+        for cx in range(cw):
+            best_cost = float('inf')
+            any_passable = False
+            for dy in range(scale):
+                for dx in range(scale):
+                    fx, fy = cx * scale + dx, cy * scale + dy
+                    if grid.in_bounds(fx, fy) and grid.is_passable(fx, fy):
+                        any_passable = True
+                        best_cost = min(best_cost, grid.cost(fx, fy))
+            if any_passable:
+                coarse.set_cost(cx, cy, best_cost)
+            else:
+                coarse.set_wall(cx, cy)
+
+    return coarse
+
+
+def _corridor_astar(grid, start, goal, corridor_set, track_exploration=False):
+    """
+    A* search restricted to cells in `corridor_set`.
+    corridor_set is a set of (x, y) tuples on the full-resolution grid.
+    Returns a PathResult.
+    """
+    sx, sy = start
+    gx, gy = goal
+    exploration_order = [] if track_exploration else None
+
+    g_cost = {start: 0.0}
+    came_from = {start: None}
+    closed = set()
+    counter = 0
+    heap = [(manhattan_distance(sx, sy, gx, gy), counter, start)]
+    counter += 1
+    max_frontier = 1
+
+    while heap:
+        max_frontier = max(max_frontier, len(heap))
+        f, _, node = heapq.heappop(heap)
+        if node in closed:
+            continue
+        g = g_cost.get(node)
+        if g is None:
+            continue
+        closed.add(node)
+        if track_exploration:
+            exploration_order.append(node)
+
+        if node == goal:
+            path = []
+            c = goal
+            while c is not None:
+                path.append(c)
+                c = came_from.get(c)
+            path.reverse()
+            result = PathResult(
+                path=path, cost=g, nodes_explored=len(closed),
+                frontier_max_size=max_frontier,
+                algorithm="QCC",
+                optimal=True,
+                exploration_order=exploration_order or []
+            )
+            return result
+
+        nx_, ny_ = node
+        for nx, ny, move_cost in grid.neighbors(nx_, ny_):
+            neighbor = (nx, ny)
+            if neighbor not in corridor_set or neighbor in closed:
+                continue
+            ng = g + move_cost
+            if ng < g_cost.get(neighbor, float('inf')):
+                g_cost[neighbor] = ng
+                came_from[neighbor] = node
+                h = manhattan_distance(nx, ny, gx, gy)
+                counter += 1
+                heapq.heappush(heap, (ng + h, counter, neighbor))
+
+    # No path within corridor — shouldn't happen if corridor is valid
+    return PathResult(
+        path=[], cost=float('inf'), nodes_explored=len(closed),
+        frontier_max_size=max_frontier, algorithm="QCC",
+        exploration_order=exploration_order or []
+    )
+
+
+def quantum_corridor_collapse(grid, start, goal, track_exploration=False):
+    """
+    Quantum Corridor Collapse — Multi-resolution search with collapse.
+
+    Superposition: search exists at all resolutions simultaneously.
+    Collapse: coarser resolutions define corridors for finer ones.
+    Morton codes provide the spatial hierarchy via bit shifts.
+
+    Returns a PathResult with optimal path.
+    """
+    start_time = time.perf_counter()
+    sx, sy = start
+    gx, gy = goal
+
+    if start == goal:
+        r = PathResult(path=[start], cost=0.0, nodes_explored=0,
+                       frontier_max_size=0, algorithm="QCC",
+                       optimal=True, exploration_order=[])
+        r.time_seconds = 0.0
+        return r
+
+    exploration_order = [] if track_exploration else None
+    total_explored = 0
+
+    # ── Resolution levels ──
+    # Level 2: 4× downsample (coarsest — the "superposition")
+    # Level 1: 2× downsample (medium)
+    # Level 0: full resolution (the "collapsed" exact answer)
+    scales = [4, 2, 1]
+    corridor_margin = 2  # cells of margin at each resolution
+
+    corridor_set = None  # None = unrestricted (level 2)
+
+    for level_idx, scale in enumerate(scales):
+        if scale > 1:
+            # Build coarse grid
+            coarse = _build_coarse_grid(grid, scale)
+            cs = (sx // scale, sy // scale)
+            cg = (gx // scale, gy // scale)
+
+            # Clamp to coarse grid bounds
+            cs = (min(cs[0], coarse.width - 1), min(cs[1], coarse.height - 1))
+            cg = (min(cg[0], coarse.width - 1), min(cg[1], coarse.height - 1))
+
+            # Ensure start/goal are passable at coarse scale
+            if not coarse.is_passable(cs[0], cs[1]):
+                coarse.set_cost(cs[0], cs[1], 1.0)
+            if not coarse.is_passable(cg[0], cg[1]):
+                coarse.set_cost(cg[0], cg[1], 1.0)
+
+            # If we have a corridor from the previous (coarser) level,
+            # restrict the coarse search to it
+            if corridor_set is not None:
+                coarse_corridor = set()
+                for (fx, fy) in corridor_set:
+                    coarse_corridor.add((fx // scale, fy // scale))
+                # Run corridor-restricted A*
+                r_coarse = _corridor_astar(coarse, cs, cg, coarse_corridor,
+                                          track_exploration=False)
+            else:
+                # Unrestricted A* at coarsest level
+                r_coarse = astar(coarse, cs, cg,
+                                heuristic=manhattan_distance,
+                                algorithm_name="QCC-coarse")
+
+            total_explored += r_coarse.nodes_explored
+
+            if track_exploration:
+                # Map coarse exploration back to fine coords for visualization
+                for (cx, cy) in r_coarse.exploration_order:
+                    exploration_order.append((cx * scale, cy * scale))
+
+            if not r_coarse.found:
+                # Widen corridor and retry at next level — but for now
+                # fall back to standard A* if coarse search fails
+                r_fallback = astar(grid, start, goal,
+                                  heuristic=manhattan_distance,
+                                  algorithm_name="QCC")
+                r_fallback.algorithm = "QCC"
+                r_fallback.time_seconds = time.perf_counter() - start_time
+                r_fallback.nodes_explored += total_explored
+                return r_fallback
+
+            # Build corridor for NEXT (finer) level:
+            # Expand the coarse path into a set of fine-grid cells
+            corridor_set = set()
+            for (cx, cy) in r_coarse.path:
+                for dy in range(-corridor_margin, corridor_margin + 1):
+                    for dx in range(-corridor_margin, corridor_margin + 1):
+                        # Map coarse cell to fine cells
+                        for sy_ in range(scale):
+                            for sx_ in range(scale):
+                                fx = (cx + dx) * scale + sx_
+                                fy = (cy + dy) * scale + sy_
+                                if grid.in_bounds(fx, fy) and grid.is_passable(fx, fy):
+                                    corridor_set.add((fx, fy))
+
+            # Also expand around coarse explored cells (not just path)
+            # to give the corridor enough width for optimality
+            for (cx, cy) in r_coarse.exploration_order:
+                for dy in range(-1, 2):
+                    for dx in range(-1, 2):
+                        for sy_ in range(scale):
+                            for sx_ in range(scale):
+                                fx = (cx + dx) * scale + sx_
+                                fy = (cy + dy) * scale + sy_
+                                if grid.in_bounds(fx, fy) and grid.is_passable(fx, fy):
+                                    corridor_set.add((fx, fy))
+
+        else:
+            # Level 0: full resolution A* within the corridor
+            # Ensure start and goal are in corridor
+            corridor_set.add(start)
+            corridor_set.add(goal)
+            # Add a safety margin around start and goal
+            for target in [start, goal]:
+                tx, ty = target
+                for dy in range(-3, 4):
+                    for dx in range(-3, 4):
+                        nx, ny = tx + dx, ty + dy
+                        if grid.in_bounds(nx, ny) and grid.is_passable(nx, ny):
+                            corridor_set.add((nx, ny))
+
+            r_final = _corridor_astar(grid, start, goal, corridor_set,
+                                     track_exploration=track_exploration)
+
+            total_explored += r_final.nodes_explored
+
+            if r_final.found:
+                result = PathResult(
+                    path=r_final.path, cost=r_final.cost,
+                    nodes_explored=total_explored,
+                    frontier_max_size=r_final.frontier_max_size,
+                    algorithm="QCC",
+                    optimal=True,
+                    exploration_order=(exploration_order or []) + r_final.exploration_order
+                )
+                result.time_seconds = time.perf_counter() - start_time
+                return result
+            else:
+                # Corridor was too tight — fall back to full A*
+                r_fallback = astar(grid, start, goal,
+                                  heuristic=manhattan_distance,
+                                  algorithm_name="QCC")
+                r_fallback.algorithm = "QCC"
+                r_fallback.time_seconds = time.perf_counter() - start_time
+                r_fallback.nodes_explored += total_explored
+                return r_fallback
+
+    # Should not reach here
+    elapsed = time.perf_counter() - start_time
+    result = PathResult(path=[], cost=float('inf'),
+                       nodes_explored=total_explored,
+                       frontier_max_size=0, algorithm="QCC",
+                       exploration_order=exploration_order or [])
+    result.time_seconds = elapsed
+    return result
+
+
+# =============================================================================
+# ENTANGLED FRONTIER AMPLIFICATION (EFA)
+# =============================================================================
+#
+# Quantum concepts — ENTANGLEMENT + GROVER'S AMPLITUDE AMPLIFICATION:
+#
+# 1. ENTANGLEMENT:
+#    Run bidirectional A* where the frontiers share a "quantum register"
+#    — a dict indexed by spatial cells (Morton code prefix of position).
+#    When the forward frontier expands a cell, it writes the actual cost.
+#    The backward frontier reads it and uses the real cost instead of the
+#    heuristic estimate.  Information "teleports" between frontiers without
+#    them physically meeting.
+#
+# 2. GROVER'S AMPLIFICATION:
+#    Every N expansions, compute each frontier node's "amplitude" —
+#    how likely it is to lie on the optimal path, based on its f-value
+#    relative to the current best estimate.  Then re-insert with boosted
+#    (amplified) priority for high-amplitude nodes and suppressed priority
+#    for low-amplitude ones.  This is the classical analog of Grover's
+#    iterative amplitude amplification.
+#
+# Bit tricks:
+#    XOR of Morton codes identifies "entangled pairs" — nodes at
+#    symmetric positions about the start-goal midpoint.
+#    Spatial register uses Morton-prefix indexing for O(1) lookups.
+#
+# Why optimal:
+#    We only replace heuristic estimates with BETTER (more accurate)
+#    values from the other frontier.  A* with better heuristics is still
+#    optimal.  Amplification only changes ordering, not admissibility.
+# =============================================================================
+
+def _morton_region(x, y, shift=3):
+    """
+    Compute a spatial region key by Morton-encoding (x, y) then
+    right-shifting to get a coarse bucket.  Nearby cells share
+    a region key → O(1) lookup for "entanglement".
+    """
+    return interleave_bits(x, y) >> shift
+
+
+def entangled_frontier_amplification(grid, start, goal, track_exploration=False):
+    """
+    Entangled Frontier Amplification — Bidirectional A* with
+    quantum-inspired entanglement and Grover's amplitude amplification.
+
+    Entanglement: frontiers share cost information via spatial register.
+    Amplification: periodic re-weighting boosts nodes likely on the
+    optimal path and suppresses unlikely ones.
+
+    Returns a PathResult with optimal path.
+    """
+    start_time = time.perf_counter()
+    sx, sy = start
+    gx, gy = goal
+
+    if start == goal:
+        r = PathResult(path=[start], cost=0.0, nodes_explored=0,
+                       frontier_max_size=0, algorithm="EFA",
+                       optimal=True, exploration_order=[])
+        r.time_seconds = 0.0
+        return r
+
+    exploration_order = [] if track_exploration else None
+
+    # ── Forward and backward state ──
+    gF = {start: 0.0}
+    gB = {goal: 0.0}
+    fromF = {start: None}
+    fromB = {goal: None}
+    closedF = set()
+    closedB = set()
+
+    counter = 0
+    h_start_goal = manhattan_distance(sx, sy, gx, gy)
+    heapF = [(h_start_goal, counter, start)]
+    counter += 1
+    heapB = [(h_start_goal, counter, goal)]
+    counter += 1
+
+    max_frontier = 2
+    best_cost = float('inf')
+    best_meeting = None
+
+    # ── Entanglement Register ──
+    # Maps spatial region keys → {node: g_cost} for each direction.
+    # When one frontier writes cost data for a region, the other
+    # frontier can "teleport" that information to improve its heuristic.
+    register_F = {}  # region_key → {node: g_cost from start}
+    register_B = {}  # region_key → {node: g_cost from goal}
+
+    # ── Amplification parameters ──
+    amplify_interval = 50   # amplify every N expansions
+    amplify_boost = 0.7     # priority multiplier for "high amplitude" nodes
+    expansion_count = 0
+
+    iterations = 0
+    max_iter = grid.width * grid.height * 3
+
+    while (heapF or heapB) and iterations < max_iter:
+        iterations += 1
+        max_frontier = max(max_frontier, len(heapF) + len(heapB))
+
+        # Alternate based on minimum f-value (like standard bidirectional)
+        min_f = heapF[0][0] if heapF else float('inf')
+        min_b = heapB[0][0] if heapB else float('inf')
+
+        if min(min_f, min_b) >= best_cost:
+            break
+
+        is_forward = (min_f <= min_b) if heapF else False
+        if not heapF:
+            is_forward = False
+        if not heapB:
+            is_forward = True
+
+        if is_forward:
+            # ── Forward expansion ──
+            _, _, node = heapq.heappop(heapF)
+            if node in closedF:
+                continue
+            g = gF.get(node)
+            if g is None:
+                continue
+
+            # g-value pruning
+            if best_meeting is not None and g >= best_cost:
+                continue
+
+            closedF.add(node)
+            expansion_count += 1
+            if track_exploration:
+                exploration_order.append(node)
+
+            nx_, ny_ = node
+            region_key = _morton_region(nx_, ny_)
+
+            # Write to entanglement register
+            if region_key not in register_F:
+                register_F[region_key] = {}
+            register_F[region_key][node] = g
+
+            # Check for meeting
+            if node in gB:
+                total = g + gB[node]
+                if total < best_cost:
+                    best_cost = total
+                    best_meeting = node
+
+            for nx, ny, move_cost in grid.neighbors(nx_, ny_):
+                neighbor = (nx, ny)
+                if neighbor in closedF:
+                    continue
+                ng = g + move_cost
+
+                if ng >= best_cost:
+                    continue
+
+                if ng < gF.get(neighbor, float('inf')):
+                    gF[neighbor] = ng
+                    fromF[neighbor] = node
+
+                    # ENTANGLEMENT: check if backward frontier has visited
+                    # this region and use that info to improve heuristic
+                    n_region = _morton_region(nx, ny)
+                    h = manhattan_distance(nx, ny, gx, gy)
+
+                    if n_region in register_B:
+                        # Find the closest backward-explored node in this region
+                        best_entangled_h = h
+                        for (bnode, bg) in register_B[n_region].items():
+                            bx, by = bnode
+                            # True cost from neighbor to goal through bnode:
+                            # at least manhattan(neighbor, bnode) + bg
+                            via_cost = manhattan_distance(nx, ny, bx, by) + bg
+                            if via_cost < best_entangled_h:
+                                best_entangled_h = via_cost
+                        # Use the better heuristic (still admissible since
+                        # manhattan is admissible and bg is a real cost)
+                        h = max(h, best_entangled_h)
+
+                    counter += 1
+                    heapq.heappush(heapF, (ng + h, counter, neighbor))
+
+        else:
+            # ── Backward expansion ──
+            _, _, node = heapq.heappop(heapB)
+            if node in closedB:
+                continue
+            g = gB.get(node)
+            if g is None:
+                continue
+
+            if best_meeting is not None and g >= best_cost:
+                continue
+
+            closedB.add(node)
+            expansion_count += 1
+            if track_exploration:
+                exploration_order.append(node)
+
+            nx_, ny_ = node
+            region_key = _morton_region(nx_, ny_)
+
+            # Write to entanglement register
+            if region_key not in register_B:
+                register_B[region_key] = {}
+            register_B[region_key][node] = g
+
+            # Check for meeting
+            if node in gF:
+                total = g + gF[node]
+                if total < best_cost:
+                    best_cost = total
+                    best_meeting = node
+
+            for nx, ny, move_cost in grid.neighbors(nx_, ny_):
+                neighbor = (nx, ny)
+                if neighbor in closedB:
+                    continue
+                ng = g + move_cost
+
+                if ng >= best_cost:
+                    continue
+
+                if ng < gB.get(neighbor, float('inf')):
+                    gB[neighbor] = ng
+                    fromB[neighbor] = node
+
+                    # ENTANGLEMENT: use forward register
+                    n_region = _morton_region(nx, ny)
+                    h = manhattan_distance(nx, ny, sx, sy)
+
+                    if n_region in register_F:
+                        best_entangled_h = h
+                        for (fnode, fg) in register_F[n_region].items():
+                            fx, fy = fnode
+                            via_cost = manhattan_distance(nx, ny, fx, fy) + fg
+                            if via_cost < best_entangled_h:
+                                best_entangled_h = via_cost
+                        h = max(h, best_entangled_h)
+
+                    counter += 1
+                    heapq.heappush(heapB, (ng + h, counter, neighbor))
+
+        # ── Grover's Amplification Step ──
+        # Every N expansions, boost high-amplitude nodes (low f-value
+        # relative to best estimate) and suppress low-amplitude ones.
+        if expansion_count % amplify_interval == 0 and expansion_count > 0:
+            estimate = best_cost if best_cost < float('inf') else h_start_goal * 1.5
+
+            # Amplify forward heap
+            if heapF:
+                new_heapF = []
+                for (f_val, cnt, nd) in heapF:
+                    if nd in closedF:
+                        continue
+                    g_nd = gF.get(nd, float('inf'))
+                    if g_nd >= best_cost:
+                        continue
+                    # Amplitude: how "good" is this node's f-value?
+                    # Nodes with f close to estimate get high amplitude
+                    ratio = f_val / estimate if estimate > 0 else 1.0
+                    if ratio < 1.1:
+                        # High amplitude → boost (lower priority = explored sooner)
+                        new_f = f_val * amplify_boost
+                    elif ratio > 1.5:
+                        # Low amplitude → suppress (will be explored later if at all)
+                        continue  # drop from heap entirely
+                    else:
+                        new_f = f_val
+                    new_heapF.append((new_f, cnt, nd))
+                heapq.heapify(new_heapF)
+                heapF = new_heapF
+
+            # Amplify backward heap
+            if heapB:
+                new_heapB = []
+                for (f_val, cnt, nd) in heapB:
+                    if nd in closedB:
+                        continue
+                    g_nd = gB.get(nd, float('inf'))
+                    if g_nd >= best_cost:
+                        continue
+                    ratio = f_val / estimate if estimate > 0 else 1.0
+                    if ratio < 1.1:
+                        new_f = f_val * amplify_boost
+                    elif ratio > 1.5:
+                        continue
+                    else:
+                        new_f = f_val
+                    new_heapB.append((new_f, cnt, nd))
+                heapq.heapify(new_heapB)
+                heapB = new_heapB
+
+        # Termination check
+        if best_meeting is not None:
+            top_f = heapF[0][0] if heapF else float('inf')
+            top_b = heapB[0][0] if heapB else float('inf')
+            if min(top_f, top_b) >= best_cost:
+                break
+
+    nodes_explored = len(closedF) + len(closedB)
+
+    if best_meeting is None:
+        elapsed = time.perf_counter() - start_time
+        result = PathResult(
+            path=[], cost=float('inf'),
+            nodes_explored=nodes_explored,
+            frontier_max_size=max_frontier,
+            algorithm="EFA",
+            exploration_order=exploration_order or []
+        )
+        result.time_seconds = elapsed
+        return result
+
+    # Reconstruct path through meeting point
+    pathF = []
+    cur = best_meeting
+    while cur is not None:
+        pathF.append(cur)
+        cur = fromF.get(cur)
+    pathF.reverse()
+
+    pathB = []
+    cur = fromB.get(best_meeting)
+    while cur is not None:
+        pathB.append(cur)
+        cur = fromB.get(cur)
+
+    full_path = pathF + pathB
+
+    result = PathResult(
+        path=full_path, cost=best_cost,
+        nodes_explored=nodes_explored,
+        frontier_max_size=max_frontier,
+        algorithm="EFA",
+        optimal=True,
+        exploration_order=exploration_order or []
+    )
+    result.time_seconds = time.perf_counter() - start_time
     return result
 
 

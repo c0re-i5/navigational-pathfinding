@@ -174,8 +174,8 @@
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    A* (Manhattan)                    40.00     41        231         69      0.37ms
-    Wave Interference (Optimal)       40.00     41      1,378         52      3.08ms
+    A* (Manhattan)                    40.00     41        231         69      0.35ms
+    Wave Interference (Optimal)       40.00     41      1,378         52      3.46ms
 
   ── A* exploration pattern ──
 
@@ -248,27 +248,27 @@
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    A*                                94.00     95      1,069        191      1.94ms
-    Dijkstra                          94.00     95      1,888         50      3.89ms
-    Wave Interference (Optimal)       94.00     95      5,356        126     11.58ms
+    A*                                94.00     95      1,069        191      1.89ms
+    Dijkstra                          94.00     95      1,888         50      4.16ms
+    Wave Interference (Optimal)       94.00     95      5,356        126     12.58ms
     Costs match? ✓
 
   ── Maze (51×51) ──
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    A*                               272.00    273        373          4      0.42ms
-    Dijkstra                         272.00    273        419          5      0.46ms
-    Wave Interference (Optimal)      272.00    273      2,871          4      5.93ms
+    A*                               272.00    273        373          4      0.48ms
+    Dijkstra                         272.00    273        419          5      0.48ms
+    Wave Interference (Optimal)      272.00    273      2,871          4      5.75ms
     Costs match? ✓
 
   ── Bottleneck (50×50) ──
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    A*                               164.00    165      1,944         82      3.36ms
-    Dijkstra                         164.00    165      2,300         29      3.84ms
-    Wave Interference (Optimal)      164.00    165      6,703         74     14.57ms
+    A*                               164.00    165      1,944         82      3.27ms
+    Dijkstra                         164.00    165      2,300         29      3.41ms
+    Wave Interference (Optimal)      164.00    165      6,703         74     13.97ms
     Costs match? ✓
 
     Key observations:
@@ -306,19 +306,19 @@
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    Dijkstra                         154.00    155      4,785         81      7.32ms
-    A* Manhattan                     154.00    155      2,888        361      5.00ms
-    Wave Interference (Optimal)      154.00    155     13,646        197     32.07ms
+    Dijkstra                         154.00    155      4,785         81      7.37ms
+    A* Manhattan                     154.00    155      2,888        361      4.84ms
+    Wave Interference (Optimal)      154.00    155     13,646        197     31.76ms
 
   ── Decay rate sensitivity ──
 
        Decay        Cost    A* Nodes        Time
     ────────  ──────────  ──────────  ──────────
-        0.70      154.00       12727     29.77ms
-        0.80      154.00       12923     30.72ms
-        0.90      154.00       13293     31.79ms
-        0.95      154.00       13646     31.94ms
-        0.99      154.00       14130     35.48ms
+        0.70      154.00       12727     31.15ms
+        0.80      154.00       12923     30.02ms
+        0.90      154.00       13293     31.05ms
+        0.95      154.00       13646     31.15ms
+        0.99      154.00       14130     31.93ms
 
     ► Higher decay = stronger wave coherence = better interference
     ► But too high decay (0.99) may create misleading patterns

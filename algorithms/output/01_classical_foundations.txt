@@ -53,7 +53,7 @@
 
   ── BFS result ──
 
-    BFS: cost=40.00, path_len=41, explored=513, max_frontier=22, time=0.72ms
+    BFS: cost=40.00, path_len=41, explored=513, max_frontier=22, time=0.65ms
 
     (2,2) → (2,3) → (2,4) → (2,5) → (2,6) → (2,7) → (2,8) → (2,9) → (3,9) → (4,9) → (5,9) → (5,10) → (5,11) → (5,12) → (5,13) → (5,14) → (5,15) → (6,15) → (7,15) → (8,15) → ... (41 total)
 
@@ -117,8 +117,8 @@
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    BFS                               40.00     41        513         22      0.49ms
-    Dijkstra                          40.00     41        514         22      0.78ms
+    BFS                               40.00     41        513         22      0.60ms
+    Dijkstra                          40.00     41        514         22      0.80ms
 
   ── Dijkstra exploration (░ = explored, ● = path) ──
 
@@ -186,10 +186,10 @@
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    BFS                               40.00     41        513         22      0.48ms
-    Dijkstra                          40.00     41        514         22      0.70ms
+    BFS                               40.00     41        513         22      0.49ms
+    Dijkstra                          40.00     41        514         22      0.76ms
     A* (Manhattan)                    40.00     41        231         69      0.36ms
-    A* (Euclidean)                    40.00     41        306         51      0.70ms
+    A* (Euclidean)                    40.00     41        306         51      0.47ms
     Greedy Best-First                 44.00     45         49         73      0.10ms
 
   ── A* (Manhattan) exploration ──
@@ -297,8 +297,8 @@
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    A* (uni)                          40.00     41        231         69      0.35ms
-    Bidirectional A*                  40.00     41        229         69      0.39ms
+    A* (uni)                          40.00     41        231         69      0.82ms
+    Bidirectional A*                  40.00     41        229         69      0.41ms
 
   ── Bidirectional A* exploration ──
 
@@ -355,11 +355,11 @@
 
     Algorithm           25×25        50×50       100×100      200×200  
     ───────────────  ───────────  ───────────  ───────────  ───────────
-    BFS                    0.43ms        2.10ms        7.45ms       32.36ms
-    Dijkstra               0.60ms        3.82ms       12.55ms       47.87ms
-    A*                     0.36ms        1.90ms        5.72ms       18.65ms
-    Bidir A*               0.40ms        2.26ms        5.87ms       19.64ms
-    Greedy                 0.09ms        0.20ms        0.48ms        1.01ms
+    BFS                    0.44ms        1.95ms        7.38ms       32.05ms
+    Dijkstra               0.71ms        3.71ms       11.88ms       50.15ms
+    A*                     0.37ms        1.72ms        5.05ms       18.11ms
+    Bidir A*               0.42ms        2.27ms        5.65ms       19.79ms
+    Greedy                 0.09ms        0.21ms        0.57ms        0.96ms
 
   ── Path Cost (optimality check) ──
 
@@ -446,9 +446,9 @@
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    A* (h=0, i.e. Dijkstra)           40.00     41        513         22      0.71ms
-    A* (Manhattan)                    40.00     41        231         69      0.35ms
-    A* (Euclidean)                    40.00     41        306         51      0.45ms
+    A* (h=0, i.e. Dijkstra)           40.00     41        513         22      0.74ms
+    A* (Manhattan)                    40.00     41        231         69      0.34ms
+    A* (Euclidean)                    40.00     41        306         51      0.46ms
 
     ► All three find the SAME optimal cost (they're all admissible)
     ► Manhattan explores fewer nodes because it's TIGHTER

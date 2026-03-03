@@ -93,9 +93,9 @@
 
   ── Speed comparison: Morton vs. coordinate arithmetic ──
 
-    Regular coordinate arithmetic:  5.75ms for 100,000 lookups
-    Morton bit arithmetic:          24.91ms for 100,000 lookups
-    Ratio: 0.23×
+    Regular coordinate arithmetic:  5.46ms for 100,000 lookups
+    Morton bit arithmetic:          29.50ms for 100,000 lookups
+    Ratio: 0.18×
 
     ► Morton neighbor arithmetic uses ONLY bit operations
     ► In compiled languages (C, Rust, WASM), this is significantly
@@ -187,9 +187,9 @@
 
     Grid Size        Standard       Morton    Speedup
     ──────────── ──────────── ──────────── ──────────
-    50×50             1.65ms       3.40ms      0.48×
-    100×100            4.95ms       9.44ms      0.52×
-    200×200           17.02ms      33.19ms      0.51×
+    50×50             1.76ms       3.48ms      0.51×
+    100×100            5.07ms      10.16ms      0.50×
+    200×200           18.13ms      35.67ms      0.51×
 
     ► Both find the EXACT same optimal path and cost (correctness ✓)
     ► In Python, the speedup is modest because dict lookups dominate

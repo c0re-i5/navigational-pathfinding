@@ -54,9 +54,9 @@ Conway's Base-13 insight from repo 1 meets pathfinding: pack cost, heuristic, an
 
 ### 5. [`algorithms/05_quantum_inspired.py`](algorithms/05_quantum_inspired.py) — Interference Finds the Way
 
-The central innovation: four novel algorithms built from wave physics.
+The central innovation: six novel algorithms built from wave physics and quantum-inspired concepts.
 
-**Topics:** complex amplitude propagation · phase-encoded direction · constructive/destructive interference · the Wave Interference Pathfinder · Phased Wave Interferometry · Convergent Wave Search (electrical circuit model) · Surge (greedy-primed focused A\* with cost ceiling)
+**Topics:** complex amplitude propagation · phase-encoded direction · constructive/destructive interference · the Wave Interference Pathfinder · Phased Wave Interferometry · Convergent Wave Search (electrical circuit model) · Surge (greedy-primed focused A\* with cost ceiling) · Quantum Corridor Collapse (wavefunction collapse via multi-resolution corridors) · Entangled Frontier Amplification (bidirectional A\* with spatial entanglement register + Grover amplification)
 
 ### 6. [`algorithms/06_the_full_route.py`](algorithms/06_the_full_route.py) — The Capstone
 
@@ -91,7 +91,7 @@ Unit/weighted costs        →    Real distances in meters
 
 The algorithms are structurally identical — same BFS, same Dijkstra, same A\*, same Wave Interference Pathfinder, same Surge — but operating on real intersections and road segments instead of grid cells.
 
-**Nine algorithms**, from classical to novel:
+**Eleven algorithms**, from classical to novel:
 
 | Algorithm | Type | Optimal | Strategy |
 |-----------|------|---------|----------|
@@ -104,6 +104,8 @@ The algorithms are structurally identical — same BFS, same Dijkstra, same A\*,
 | Surge ⚡⚡ | Novel | Yes | Greedy sprint → cost ceiling → focused weighted A\* |
 | Wave Interference ✨ | Novel | Yes | Complex wave interference guides A\* |
 | Phased Wave Interferometry 🌀 | Novel | Yes | Multi-phase interference with adaptive decay |
+| Quantum Corridor Collapse 🔬 | Novel | Heuristic | Wavefunction collapse — multi-resolution spatial corridors |
+| Entangled Frontier ⚛️ | Novel | Heuristic | Bidirectional A\* with spatial entanglement + Grover amplification |
 
 To use:
 

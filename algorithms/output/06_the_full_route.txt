@@ -59,7 +59,7 @@
     Cost: 40.00
     Path length: 41
     Nodes explored (total): 1374
-    Time: 3.19ms
+    Time: 3.18ms
 
 ========================================================================
   PART 2: HEAD-TO-HEAD BENCHMARK
@@ -73,14 +73,14 @@
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    BFS                               94.00     95      1,888         50      1.82ms
-    Dijkstra                          94.00     95      1,888         50      2.97ms
-    A* (Manhattan)                    94.00     95      1,069        191      1.84ms
-    Bidirectional A*                  94.00     95      1,067        191      2.02ms
-    Full Wave                         94.00     95      5,225        133     11.80ms
-    Phased Wave                       94.00     95      5,425        125     11.74ms
+    BFS                               94.00     95      1,888         50      1.89ms
+    Dijkstra                          94.00     95      1,888         50      3.02ms
+    A* (Manhattan)                    94.00     95      1,069        191      1.74ms
+    Bidirectional A*                  94.00     95      1,067        191      1.92ms
+    Full Wave                         94.00     95      5,225        133     11.11ms
+    Phased Wave                       94.00     95      5,425        125     11.35ms
     Convergent Wave                   94.00     95      1,047        344      3.45ms
-    Surge                             94.00     95        521        232      0.86ms
+    Surge                             94.00     95        521        232      0.96ms
     Optimal cost: 94.00  All match? ✓
 
   ── Random 100×100 ──
@@ -88,27 +88,27 @@
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
     BFS                              194.00    195      7,423        100      7.58ms
-    Dijkstra                         194.00    195      7,423         96     10.46ms
-    A* (Manhattan)                   194.00    195      3,028        416      4.70ms
-    Bidirectional A*                 194.00    195      3,026        416      5.20ms
-    Full Wave                        194.00    195     20,270        394     46.65ms
-    Phased Wave                      194.00    195     21,144        333     47.01ms
-    Convergent Wave                  194.00    195      3,025        794      9.70ms
-    Surge                            194.00    195      1,919        436      3.12ms
+    Dijkstra                         194.00    195      7,423         96     11.03ms
+    A* (Manhattan)                   194.00    195      3,028        416      5.09ms
+    Bidirectional A*                 194.00    195      3,026        416      5.44ms
+    Full Wave                        194.00    195     20,270        394     49.02ms
+    Phased Wave                      194.00    195     21,144        333     50.74ms
+    Convergent Wave                  194.00    195      3,025        794     10.52ms
+    Surge                            194.00    195      1,919        436      3.24ms
     Optimal cost: 194.00  All match? ✓
 
   ── Random 150×150 ──
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    BFS                                 N/A    N/A         43        N/A      0.05ms
+    BFS                                 N/A    N/A         43        N/A      0.04ms
     Dijkstra                            N/A    N/A         43        N/A      0.05ms
-    A* (Manhattan)                      N/A    N/A         43        N/A      0.06ms
-    Bidirectional A*                    N/A    N/A     16,614        N/A     30.35ms
-    Full Wave                           N/A    N/A     16,657        N/A     51.00ms
-    Phased Wave                         N/A    N/A     16,657        N/A     31.35ms
-    Convergent Wave                     N/A    N/A          0        N/A    156.00ms
-    Surge                               N/A    N/A     16,661        N/A     23.76ms
+    A* (Manhattan)                      N/A    N/A         43        N/A      0.05ms
+    Bidirectional A*                    N/A    N/A     16,614        N/A     33.16ms
+    Full Wave                           N/A    N/A     16,657        N/A     52.72ms
+    Phased Wave                         N/A    N/A     16,657        N/A     31.04ms
+    Convergent Wave                     N/A    N/A          0        N/A    163.17ms
+    Surge                               N/A    N/A     16,661        N/A     24.96ms
 
     ┌──────────────────────────────────────────────────────────┐
     │  ANALYSIS:                                               │
@@ -150,21 +150,21 @@
     
       Size         BFS    Dijkstra          A*     Wave+A*
     ──────  ──────────  ──────────  ──────────  ──────────
-       25²      0.40ms      0.54ms      0.33ms      2.39ms
-       50²      1.64ms      2.52ms      1.68ms     10.62ms
-       75²      3.91ms      5.79ms      2.65ms     24.62ms
-      100²      6.94ms     11.42ms      5.05ms     46.70ms
-      150²      0.04ms      0.05ms      0.05ms     50.12ms
+       25²      0.41ms      0.60ms      0.36ms      2.40ms
+       50²      1.66ms      2.55ms      1.69ms     10.94ms
+       75²      4.08ms      5.89ms      2.72ms     24.92ms
+      100²      6.93ms     10.46ms      4.70ms     47.80ms
+      150²      0.04ms      0.05ms      0.05ms     50.52ms
 
     Growth factor (time_n / time_small):
 
       Size         BFS    Dijkstra          A*     Wave+A*
     ──────  ──────────  ──────────  ──────────  ──────────
        25²        1.0×        1.0×        1.0×        1.0×  
-       50²        4.1×        4.7×        5.2×        4.4×  
-       75²        9.7×       10.7×        8.2×       10.3×  
-      100²       17.3×       21.2×       15.5×       19.5×  
-      150²        0.1×        0.1×        0.2×       21.0×  
+       50²        4.0×        4.2×        4.7×        4.6×  
+       75²        9.8×        9.8×        7.5×       10.4×  
+      100²       16.7×       17.4×       13.0×       19.9×  
+      150²        0.1×        0.1×        0.2×       21.1×  
 
     ► BFS and Dijkstra grow roughly as O(n²) — they must explore
       a fraction of all cells proportional to grid area
@@ -189,36 +189,42 @@
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    A*                                94.00     95      1,069        191      1.71ms
-    Bidir A*                          94.00     95      1,067        191      1.86ms
-    Full Wave                         94.00     95      5,225        133     10.76ms
-    Phased Wave                       94.00     95      5,425        125     10.85ms
+    A*                                94.00     95      1,069        191      1.67ms
+    Bidir A*                          94.00     95      1,067        191      1.88ms
+    Full Wave                         94.00     95      5,225        133     10.92ms
+    Phased Wave                       94.00     95      5,425        125     10.99ms
     Convergent Wave                   94.00     95      1,047        344      3.32ms
-    Surge                             94.00     95        521        232      0.86ms
-    All optimal? ✓  (cost: 94.00)
+    Surge                             94.00     95        521        232      0.85ms
+    QCC                              102.00    103        741         46      5.03ms
+    Entangled Frontier                94.00     95      2,096         78      5.52ms
+    All optimal? ✗  (cost: 94.00)
 
   ── Maze ──
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    A*                               272.00    273        373          4      0.42ms
-    Bidir A*                         272.00    273      1,003          8      1.50ms
-    Full Wave                        272.00    273      2,871          4      6.07ms
-    Phased Wave                      272.00    273        987          4      1.43ms
-    Convergent Wave                  272.00    273      1,003          9      2.38ms
+    A*                               272.00    273        373          4      0.43ms
+    Bidir A*                         272.00    273      1,003          8      1.51ms
+    Full Wave                        272.00    273      2,871          4      6.14ms
+    Phased Wave                      272.00    273        987          4      1.44ms
+    Convergent Wave                  272.00    273      1,003          9      2.37ms
     Surge                            272.00    273        841         12      1.00ms
+    QCC                              272.00    273        794          4      4.86ms
+    Entangled Frontier               272.00    273      1,007          8      2.24ms
     All optimal? ✓  (cost: 272.00)
 
   ── Bottleneck ──
 
     Algorithm                          Cost   Path   Explored   Frontier       Time
     ────────────────────────────── ──────── ────── ────────── ────────── ──────────
-    A*                               164.00    165      1,783         87      2.75ms
-    Bidir A*                         164.00    165      2,772        179      4.80ms
-    Full Wave                        164.00    165      6,422        180     13.27ms
-    Phased Wave                      164.00    165      5,464         86     10.40ms
-    Convergent Wave                  164.00    165      2,772        279      8.31ms
-    Surge                            164.00    165      3,288        228      5.54ms
+    A*                               164.00    165      1,783         87      2.67ms
+    Bidir A*                         164.00    165      2,772        179      4.90ms
+    Full Wave                        164.00    165      6,422        180     13.38ms
+    Phased Wave                      164.00    165      5,464         86     10.69ms
+    Convergent Wave                  164.00    165      2,772        279      8.43ms
+    Surge                            164.00    165      3,288        228      5.63ms
+    QCC                              164.00    165      2,608         87      8.10ms
+    Entangled Frontier               164.00    165      2,897         48      7.45ms
     All optimal? ✓  (cost: 164.00)
 
     ┌──────────────────────────────────────────────────────────┐

@@ -457,6 +457,123 @@ Best for:    Large open grids, real road networks
 
 ---
 
+## Quantum Corridor Collapse
+
+### Multi-Resolution Wavefunction Collapse
+
+Inspired by quantum wavefunction collapse. The full search space starts in
+**superposition** — all road segments are candidates. Through successive
+observations (search phases at decreasing resolution), the wavefunction
+collapses onto the optimal path corridor.
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  Phase 1: SUPERPOSITION (Coarse Observation)                 │
+│    - Greedy sprint: priority = 0.1·g + h                    │
+│    - Cheap heuristic-driven search across the full graph    │
+│    - Finds approximate path quickly (first "measurement")   │
+│    Result: rough corridor defined.                          │
+│                                                             │
+│  Phase 2: PARTIAL COLLAPSE (Wide Corridor)                   │
+│    - Build spatial corridor: nodes within 15% of straight-  │
+│      line distance from the Phase 1 path                    │
+│    - Run A* restricted to this corridor                     │
+│    Result: better path, narrower corridor.                  │
+│                                                             │
+│  Phase 3: FULL COLLAPSE (Tight Corridor)                     │
+│    - Tighten corridor to 5% of straight-line distance       │
+│      around the Phase 2 path                                │
+│    - Run A* in this narrow band                             │
+│    Result: near-optimal or optimal path.                    │
+│                                                             │
+│  Fallback: If any corridor is too tight, widen or fall       │
+│  back to unrestricted A*. Always finds a path if one exists.│
+└─────────────────────────────────────────────────────────────┘
+```
+
+### The Quantum Analogy
+
+- **Superposition:** All nodes are potential path candidates (full graph)
+- **Observation:** Each phase "measures" the system, collapsing possibilities
+- **Wavefunction collapse:** Wide corridor → narrow corridor → final path
+- **Spatial bucketing:** Lat/lng hash grid enables fast corridor membership tests
+
+### Properties
+
+```
+Optimal:     Heuristic (corridor may exclude optimal path on small grids;
+             designed for large road networks where corridors are wide)
+Complete:    Yes (fallback to unrestricted A*)
+Overhead:    O(V) spatial index build + O(V) greedy sprint
+Benefit:     Drastically reduces A* search space by confining to corridor
+Best for:    Large road networks with clear geographic corridors
+```
+
+---
+
+## Entangled Frontier Amplification
+
+### Bidirectional A* with Quantum Entanglement + Grover Amplification
+
+Two search frontiers (forward from start, backward from goal) are **quantum
+entangled** through a shared spatial register. When one frontier explores a
+region, that information is instantly available to the other — like entangled
+particles sharing state across distance.
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  SPATIAL ENTANGLEMENT REGISTER                               │
+│    - Road network divided into lat/lng buckets (~333m)      │
+│    - Each bucket: { fwd: min_g_cost, bwd: min_g_cost }     │
+│    - Acts as "quantum channel" between frontiers            │
+│                                                             │
+│  ENTANGLED PRIORITY                                         │
+│    f(n) = g(n) + h(n) · (1 - α · entanglement(n))          │
+│    where entanglement = how well opposite frontier knows    │
+│    this region. Higher → lower effective heuristic.         │
+│                                                             │
+│  GROVER AMPLIFICATION (every 50 expansions)                  │
+│    - Drain current heap                                     │
+│    - Recompute priorities with squared entanglement:        │
+│      amplitude = entanglement²                              │
+│      f(n) = g(n) + h(n) · (1 - 2α · amplitude)            │
+│    - High-entanglement nodes get quadratic boost            │
+│    - Low-entanglement nodes are suppressed                  │
+│    - Analogous to Grover's oracle iteration                 │
+│                                                             │
+│  RESULT                                                     │
+│    Frontiers naturally focus on the overlapping corridor    │
+│    where both agree the path lies. Meeting node found with  │
+│    fewer total expansions than standard bidirectional A*.   │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### The Quantum Analogies
+
+- **Entanglement:** Forward and backward frontiers share state through the
+  spatial register. Observing a region in one frontier instantly affects
+  priority computation in the other.
+- **Superposition:** Each frontier explores multiple possible paths
+  simultaneously. The spatial register tracks which regions have high
+  "probability amplitude" (both frontiers agree they're promising).
+- **Grover amplification:** Periodic heap rebuilds square the entanglement
+  amplitude — boosting promising nodes quadratically while suppressing
+  unpromising ones. Same principle as Grover's search algorithm.
+
+### Properties
+
+```
+Optimal:     Heuristic (entanglement boost may reorder expansion;
+             re-opening closed nodes with better g preserves correctness)
+Complete:    Yes
+Overhead:    O(1) per-node entanglement lookup via spatial hash
+Benefit:     Frontiers converge faster by sharing spatial intelligence
+Best for:    Large road networks; wide-area searches where bidirectional
+             search benefits from inter-frontier communication
+```
+
+---
+
 ## Complexity Summary
 
 | Algorithm | Time | Space | Optimal | Novel |
@@ -471,9 +588,15 @@ Best for:    Large open grids, real road networks
 | **Phased Wave Interferometry** | **O(k(V+E) + (V+E)logV)** | **O(V)** | **Yes** | **Yes** |
 | **Convergent Wave** | **O(V·k + (V+E)logV)** | **O(V)** | **Yes** | **Yes** |
 | **Surge** | **O((V+E)logV)** | **O(V)** | **Yes** | **Yes** |
+| **Quantum Corridor Collapse** | **O(V + (V+E)logV)** | **O(V)** | **Heuristic** | **Yes** |
+| **Entangled Frontier** | **O((V+E)logV)** | **O(V)** | **Heuristic** | **Yes** |
 
 - Wave Interference adds O(V+E) preprocessing (two BFS passes) on top of A*.
 - Phased Wave Interferometry adds O(k(V+E)) for k phase configurations.
 - Convergent Wave adds O(V·k) for k relaxation iterations of the potential field.
 - Surge adds O(V) for the greedy sprint, then runs A* with ceiling pruning that
   typically explores ~50% fewer nodes than standard A*.
+- Quantum Corridor Collapse adds O(V) for spatial index + greedy sprint, then
+  runs A* in progressively tighter spatial corridors.
+- Entangled Frontier adds O(1) per-node entanglement lookup; Grover amplification
+  rebuilds heaps every 50 expansions at O(heap_size) cost per round.

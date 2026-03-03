@@ -29,13 +29,15 @@
           <option value="greedy">Greedy Best-First</option>
           <option value="wave-interference">Wave Interference ✨</option>
           <option value="phased-wave">Phased Wave Interferometry 🌀</option>
+          <option value="qcc">Quantum Corridor Collapse 🔬</option>
+          <option value="efa">Entangled Frontier ⚛️</option>
         </select>
       </div>
 
       <div class="control-group">
         <label for="speed-slider">Scale:</label>
-        <input type="range" id="speed-slider" min="100" max="5000" value="500" step="100" />
-        <span id="speed-label">500×</span>
+        <input type="range" id="speed-slider" min="10" max="5000" value="10" step="10" />
+        <span id="speed-label">10×</span>
       </div>
 
       <div class="control-group buttons">
@@ -125,6 +127,22 @@
             Runs multiple interference passes with different
             decay/phase parameters. More robust than single-phase.
             Still optimal.
+          </dd>
+          <dt>Quantum Corridor Collapse 🔬</dt>
+          <dd>
+            Wavefunction collapse for roads. A greedy sprint
+            "observes" a rough path (superposition), then A* runs
+            inside progressively tighter spatial corridors — each
+            phase collapses the search space further. Three resolution
+            levels: coarse → medium → fine.
+          </dd>
+          <dt>Entangled Frontier ⚛️</dt>
+          <dd>
+            Bidirectional A* where both frontiers share a spatial
+            entanglement register. When one frontier explores a
+            region, the other instantly knows via entangled buckets.
+            Periodic Grover-style amplification boosts high-probability
+            nodes quadratically.
           </dd>
         </dl>
         <h3>Data</h3>
