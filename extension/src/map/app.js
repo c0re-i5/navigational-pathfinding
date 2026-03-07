@@ -56,6 +56,7 @@
     center: [51.505, -0.09],
     zoom: 15,
     zoomControl: true,
+    preferCanvas: true,
   });
 
   L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {

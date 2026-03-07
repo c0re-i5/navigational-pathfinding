@@ -26,6 +26,8 @@
           <option value="bidirectional">Bidirectional A*</option>
           <option value="convergent-wave">Convergent Wave ⚡</option>
           <option value="surge">Surge ⚡⚡</option>
+          <option value="surge-sprint">Surge Sprint 💨</option>
+          <option value="surge-precise">Surge Precise 🎯</option>
           <option value="greedy">Greedy Best-First</option>
           <option value="wave-interference">Wave Interference ✨</option>
           <option value="phased-wave">Phased Wave Interferometry 🌀</option>
@@ -114,6 +116,18 @@
             Two-phase: greedy sprint sets a cost ceiling, then
             focused weighted A* with ceiling pruning. Explores ~50%
             fewer nodes than A*. Still optimal.
+          </dd>
+          <dt>Surge Sprint 💨</dt>
+          <dd>
+            Speed variant — aggressive weight (w=3) and stops at
+            first goal touch. No verification pass. Explores the
+            fewest nodes of any algorithm. Fast but not optimal.
+          </dd>
+          <dt>Surge Precise 🎯</dt>
+          <dd>
+            Precision variant — pure A* (w=1) with ceiling pruning
+            from the greedy sprint. Provably optimal. Explores more
+            than Surge but guaranteed shortest path.
           </dd>
           <dt>Greedy</dt><dd>Follows heuristic only. Fast but suboptimal.</dd>
           <dt>Wave Interference ✨</dt>

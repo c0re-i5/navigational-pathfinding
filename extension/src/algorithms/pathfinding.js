@@ -573,6 +573,315 @@ function surgeSearch(graph, start, goal) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
+// Surge Sprint — Fastest Path (speed over precision)
+// ═══════════════════════════════════════════════════════════════════════
+//
+// Same Phase 1 greedy sprint → ceiling. Phase 2 uses aggressive weight
+// (w=3.0) and STOPS at first goal touch — no verification pass. Explores
+// far fewer nodes than any other algorithm. Path is good but not optimal.
+// ═══════════════════════════════════════════════════════════════════════
+
+function surgeSprintSearch(graph, start, goal) {
+  if (start === goal) {
+    return buildResult('Surge Sprint', new Map([[start, null]]), start, 0, []);
+  }
+
+  const explorationOrder = [];
+
+  // ── Phase 1: Greedy Sprint (bidirectional) ── identical to Surge
+
+  const closedF = new Set(), closedB = new Set();
+  const gF = new Map(), gB = new Map();
+  const fromF = new Map(), fromB = new Map();
+  gF.set(start, 0); fromF.set(start, null);
+  gB.set(goal, 0);  fromB.set(goal, null);
+
+  const sprintF = new MinHeap(), sprintB = new MinHeap();
+  sprintF.push(graph.heuristic(start, goal), start);
+  sprintB.push(graph.heuristic(goal, start), goal);
+
+  let ceiling = Infinity;
+  let ceilingMeeting = null;
+
+  const maxSprint = graph.nodeCount ? Math.ceil(graph.nodeCount * 0.5) : 100000;
+
+  for (let i = 0; i < maxSprint && (sprintF.size > 0 || sprintB.size > 0); i++) {
+    if (sprintF.size > 0) {
+      const { value: nf } = sprintF.pop();
+      if (!closedF.has(nf)) {
+        closedF.add(nf);
+        explorationOrder.push({ node: nf, from: fromF.get(nf), phase: 'forward' });
+        if (gB.has(nf)) {
+          const total = gF.get(nf) + gB.get(nf);
+          if (total < ceiling) { ceiling = total; ceilingMeeting = nf; }
+        }
+        if (ceilingMeeting !== null) break;
+        const gf = gF.get(nf);
+        for (const { node: next, cost: ec } of graph.getNeighbors(nf)) {
+          if (closedF.has(next)) continue;
+          const ng = gf + ec;
+          if (ng < (gF.get(next) ?? Infinity)) {
+            gF.set(next, ng); fromF.set(next, nf);
+            sprintF.push(graph.heuristic(next, goal), next);
+          }
+        }
+      }
+    }
+    if (ceilingMeeting !== null) break;
+    if (sprintB.size > 0) {
+      const { value: nb } = sprintB.pop();
+      if (!closedB.has(nb)) {
+        closedB.add(nb);
+        explorationOrder.push({ node: nb, from: fromB.get(nb), phase: 'backward' });
+        if (gF.has(nb)) {
+          const total = gF.get(nb) + gB.get(nb);
+          if (total < ceiling) { ceiling = total; ceilingMeeting = nb; }
+        }
+        if (ceilingMeeting !== null) break;
+        const gb = gB.get(nb);
+        for (const { node: next, cost: ec } of graph.getNeighbors(nb)) {
+          if (closedB.has(next)) continue;
+          const ng = gb + ec;
+          if (ng < (gB.get(next) ?? Infinity)) {
+            gB.set(next, ng); fromB.set(next, nb);
+            sprintB.push(graph.heuristic(next, start), next);
+          }
+        }
+      }
+    }
+    if (ceilingMeeting !== null) break;
+  }
+
+  // ── Phase 2: Aggressive weighted A* — stop at first goal touch ──
+
+  const hDirect = graph.heuristic(start, goal);
+  const w = hDirect > 0 ? Math.min(ceiling / hDirect, 3.0) : 1.0;
+
+  const gA = new Map(), fromA = new Map();
+  const clA = new Set();
+  gA.set(start, 0); fromA.set(start, null);
+
+  const heapA = new MinHeap();
+  heapA.push(w * hDirect, start);
+
+  while (heapA.size > 0) {
+    const { value: nd } = heapA.pop();
+    if (clA.has(nd)) continue;
+    const g = gA.get(nd);
+    if (g === undefined) continue;
+
+    const h = graph.heuristic(nd, goal);
+    if (g + h >= ceiling) continue;
+
+    if (nd === goal) {
+      // First touch — done, no verification
+      const path = [];
+      let c = goal;
+      while (c !== null && c !== undefined) { path.push(c); c = fromA.get(c) ?? null; }
+      path.reverse();
+      return {
+        path,
+        cost: g,
+        explored: explorationOrder.length,
+        explorationOrder,
+        algorithm: 'Surge Sprint'
+      };
+    }
+
+    clA.add(nd);
+    explorationOrder.push({ node: nd, from: fromA.get(nd), phase: 'explore' });
+
+    for (const { node: nx, cost: ec } of graph.getNeighbors(nd)) {
+      const ng = g + ec;
+      const hx = graph.heuristic(nx, goal);
+      if (ng + hx >= ceiling) continue;
+      if (ng < (gA.get(nx) ?? Infinity)) {
+        gA.set(nx, ng); fromA.set(nx, nd);
+        if (!clA.has(nx)) {
+          heapA.push(ng + w * hx, nx);
+        }
+      }
+    }
+  }
+
+  // Fall back to greedy path from Phase 1
+  if (ceilingMeeting !== null) {
+    const pathFwd = [];
+    let c = ceilingMeeting;
+    while (c !== null && c !== undefined) { pathFwd.push(c); c = fromF.get(c) ?? null; }
+    pathFwd.reverse();
+    const pathBwd = [];
+    c = fromB.get(ceilingMeeting) ?? null;
+    while (c !== null && c !== undefined) { pathBwd.push(c); c = fromB.get(c) ?? null; }
+    return {
+      path: [...pathFwd, ...pathBwd],
+      cost: ceiling,
+      explored: explorationOrder.length,
+      explorationOrder,
+      algorithm: 'Surge Sprint'
+    };
+  }
+
+  return noPathResult('Surge Sprint', explorationOrder);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Surge Precise — Shortest Path (precision over speed)
+// ═══════════════════════════════════════════════════════════════════════
+//
+// Same Phase 1 greedy sprint → ceiling for free upper bound. Phase 2 is
+// pure A* (w=1.0) with ceiling pruning. Provably optimal — haversine is
+// consistent, w=1 preserves A* guarantees. Explores more than Surge but
+// the ceiling prune from Phase 1 still saves work over raw A*.
+// ═══════════════════════════════════════════════════════════════════════
+
+function surgePreciseSearch(graph, start, goal) {
+  if (start === goal) {
+    return buildResult('Surge Precise', new Map([[start, null]]), start, 0, []);
+  }
+
+  const explorationOrder = [];
+
+  // ── Phase 1: Greedy Sprint (bidirectional) ── identical to Surge
+
+  const closedF = new Set(), closedB = new Set();
+  const gF = new Map(), gB = new Map();
+  const fromF = new Map(), fromB = new Map();
+  gF.set(start, 0); fromF.set(start, null);
+  gB.set(goal, 0);  fromB.set(goal, null);
+
+  const sprintF = new MinHeap(), sprintB = new MinHeap();
+  sprintF.push(graph.heuristic(start, goal), start);
+  sprintB.push(graph.heuristic(goal, start), goal);
+
+  let ceiling = Infinity;
+  let ceilingMeeting = null;
+
+  const maxSprint = graph.nodeCount ? Math.ceil(graph.nodeCount * 0.5) : 100000;
+
+  for (let i = 0; i < maxSprint && (sprintF.size > 0 || sprintB.size > 0); i++) {
+    if (sprintF.size > 0) {
+      const { value: nf } = sprintF.pop();
+      if (!closedF.has(nf)) {
+        closedF.add(nf);
+        explorationOrder.push({ node: nf, from: fromF.get(nf), phase: 'forward' });
+        if (gB.has(nf)) {
+          const total = gF.get(nf) + gB.get(nf);
+          if (total < ceiling) { ceiling = total; ceilingMeeting = nf; }
+        }
+        if (ceilingMeeting !== null) break;
+        const gf = gF.get(nf);
+        for (const { node: next, cost: ec } of graph.getNeighbors(nf)) {
+          if (closedF.has(next)) continue;
+          const ng = gf + ec;
+          if (ng < (gF.get(next) ?? Infinity)) {
+            gF.set(next, ng); fromF.set(next, nf);
+            sprintF.push(graph.heuristic(next, goal), next);
+          }
+        }
+      }
+    }
+    if (ceilingMeeting !== null) break;
+    if (sprintB.size > 0) {
+      const { value: nb } = sprintB.pop();
+      if (!closedB.has(nb)) {
+        closedB.add(nb);
+        explorationOrder.push({ node: nb, from: fromB.get(nb), phase: 'backward' });
+        if (gF.has(nb)) {
+          const total = gF.get(nb) + gB.get(nb);
+          if (total < ceiling) { ceiling = total; ceilingMeeting = nb; }
+        }
+        if (ceilingMeeting !== null) break;
+        const gb = gB.get(nb);
+        for (const { node: next, cost: ec } of graph.getNeighbors(nb)) {
+          if (closedB.has(next)) continue;
+          const ng = gb + ec;
+          if (ng < (gB.get(next) ?? Infinity)) {
+            gB.set(next, ng); fromB.set(next, nb);
+            sprintB.push(graph.heuristic(next, start), next);
+          }
+        }
+      }
+    }
+    if (ceilingMeeting !== null) break;
+  }
+
+  // ── Phase 2: Pure A* (w=1.0) with ceiling pruning ──
+
+  const gA = new Map(), fromA = new Map();
+  const clA = new Set();
+  gA.set(start, 0); fromA.set(start, null);
+
+  const heapA = new MinHeap();
+  heapA.push(graph.heuristic(start, goal), start);
+
+  let bestGoalCost = ceiling;
+
+  while (heapA.size > 0) {
+    const { value: nd } = heapA.pop();
+    if (clA.has(nd)) continue;
+    const g = gA.get(nd);
+    if (g === undefined) continue;
+
+    const h = graph.heuristic(nd, goal);
+    if (g + h >= bestGoalCost) continue;
+
+    if (nd === goal) {
+      bestGoalCost = g;
+      continue;
+    }
+
+    clA.add(nd);
+    explorationOrder.push({ node: nd, from: fromA.get(nd), phase: 'explore' });
+
+    for (const { node: nx, cost: ec } of graph.getNeighbors(nd)) {
+      const ng = g + ec;
+      const hx = graph.heuristic(nx, goal);
+      if (ng + hx >= bestGoalCost) continue;
+      if (ng < (gA.get(nx) ?? Infinity)) {
+        gA.set(nx, ng); fromA.set(nx, nd);
+        if (!clA.has(nx)) {
+          heapA.push(ng + hx, nx);
+        }
+      }
+    }
+  }
+
+  if (bestGoalCost < ceiling && fromA.has(goal)) {
+    const path = [];
+    let c = goal;
+    while (c !== null && c !== undefined) { path.push(c); c = fromA.get(c) ?? null; }
+    path.reverse();
+    return {
+      path,
+      cost: bestGoalCost,
+      explored: explorationOrder.length,
+      explorationOrder,
+      algorithm: 'Surge Precise'
+    };
+  }
+
+  if (ceilingMeeting !== null) {
+    const pathFwd = [];
+    let c = ceilingMeeting;
+    while (c !== null && c !== undefined) { pathFwd.push(c); c = fromF.get(c) ?? null; }
+    pathFwd.reverse();
+    const pathBwd = [];
+    c = fromB.get(ceilingMeeting) ?? null;
+    while (c !== null && c !== undefined) { pathBwd.push(c); c = fromB.get(c) ?? null; }
+    return {
+      path: [...pathFwd, ...pathBwd],
+      cost: ceiling,
+      explored: explorationOrder.length,
+      explorationOrder,
+      algorithm: 'Surge Precise'
+    };
+  }
+
+  return noPathResult('Surge Precise', explorationOrder);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
 // Convergent Wave Search — Speed-Optimized Wave Algorithm
 // ═══════════════════════════════════════════════════════════════════════
 //
@@ -1606,6 +1915,8 @@ function runAlgorithm(algorithmId, graph, start, goal) {
     case 'astar':            return astarSearch(graph, start, goal);
     case 'bidirectional':    return bidirectionalSearch(graph, start, goal);
     case 'surge':            return surgeSearch(graph, start, goal);
+    case 'surge-sprint':     return surgeSprintSearch(graph, start, goal);
+    case 'surge-precise':    return surgePreciseSearch(graph, start, goal);
     case 'convergent-wave':  return convergentWaveSearch(graph, start, goal);
     case 'greedy':           return greedySearch(graph, start, goal);
     case 'wave-interference': return waveInterferenceSearch(graph, start, goal);

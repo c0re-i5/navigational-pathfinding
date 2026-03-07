@@ -59,8 +59,9 @@ class RoadRenderer {
 
   showResult(graph, explorationOrder, path, color) {
     this.clearCurrent();
-    const style = { color, weight: 3, opacity: 0.35 };
+    const style = { color, weight: 3, opacity: 0.18 };
     const drawnEdges = new Set();
+    const batch = [];
     for (const entry of explorationOrder) {
       if (!entry.from) continue;
       const a = entry.from, b = entry.node;
@@ -70,10 +71,10 @@ class RoadRenderer {
       const fromPos = graph.getNodeLatLng(entry.from);
       const toPos = graph.getNodeLatLng(entry.node);
       if (!fromPos || !toPos) continue;
-      L.polyline(
-        [[fromPos.lat, fromPos.lng], [toPos.lat, toPos.lng]],
-        style
-      ).addTo(this.exploredLayer);
+      batch.push([[fromPos.lat, fromPos.lng], [toPos.lat, toPos.lng]]);
+    }
+    if (batch.length > 0) {
+      L.polyline(batch, style).addTo(this.exploredLayer);
     }
     this._drawPath(graph, path, color);
   }
@@ -130,18 +131,28 @@ class RoadRenderer {
     const exploreDuration = totalDuration * 0.85;
     const pathDuration = totalDuration * 0.15;
 
-    const edgeStyle = { color, weight: 3, opacity: 0.35 };
+    const RESTING_OPACITY = 0.18;
+    const LEADING_OPACITY = 0.45;
+    const edgeStyle = { color, weight: 3, opacity: LEADING_OPACITY };
     const startTime = performance.now();
     let currentStep = 0;
+    let prevBatch = null;  // previous frame's polyline (to dim)
 
     const animateFrame = () => {
       if (!this.isAnimating) return;
+
+      // Dim previous frame's leading edge to resting opacity
+      if (prevBatch) {
+        prevBatch.setStyle({ opacity: RESTING_OPACITY });
+        prevBatch = null;
+      }
 
       const elapsed = performance.now() - startTime;
       const progress = Math.min(elapsed / exploreDuration, 1.0);
       const targetStep = Math.floor(progress * total);
 
-      // Draw all edges up to targetStep (skip duplicates)
+      // Batch all edges for this frame into a single multi-polyline
+      const batch = [];
       while (currentStep < targetStep && currentStep < total) {
         const entry = edges[currentStep];
         // Canonical edge key: smaller id first so A→B and B→A match
@@ -152,18 +163,21 @@ class RoadRenderer {
           const fromPos = graph.getNodeLatLng(entry.from);
           const toPos = graph.getNodeLatLng(entry.node);
           if (fromPos && toPos) {
-            L.polyline(
-              [[fromPos.lat, fromPos.lng], [toPos.lat, toPos.lng]],
-              edgeStyle
-            ).addTo(this.exploredLayer);
+            batch.push([[fromPos.lat, fromPos.lng], [toPos.lat, toPos.lng]]);
           }
         }
         currentStep++;
       }
 
+      if (batch.length > 0) {
+        prevBatch = L.polyline(batch, edgeStyle).addTo(this.exploredLayer);
+      }
+
       if (onProgress) onProgress(currentStep, total);
 
       if (currentStep >= total) {
+        // Dim the last leading edge before transitioning to path
+        if (prevBatch) prevBatch.setStyle({ opacity: RESTING_OPACITY });
         this._animatePathTimed(graph, path, pathDuration, color, onComplete);
         return;
       }
@@ -194,16 +208,18 @@ class RoadRenderer {
       const progress = Math.min(elapsed / safeDuration, 1.0);
       const targetSeg = Math.floor(progress * segments);
 
+      const batch = [];
       while (currentSeg < targetSeg && currentSeg < segments) {
         const fromPos = graph.getNodeLatLng(path[currentSeg]);
         const toPos = graph.getNodeLatLng(path[currentSeg + 1]);
         if (fromPos && toPos) {
-          L.polyline(
-            [[fromPos.lat, fromPos.lng], [toPos.lat, toPos.lng]],
-            style
-          ).addTo(this.pathLayer);
+          batch.push([[fromPos.lat, fromPos.lng], [toPos.lat, toPos.lng]]);
         }
         currentSeg++;
+      }
+
+      if (batch.length > 0) {
+        L.polyline(batch, style).addTo(this.pathLayer);
       }
 
       if (currentSeg >= segments) {
