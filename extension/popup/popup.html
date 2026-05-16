@@ -38,14 +38,18 @@
 
       <div class="control-group">
         <label for="speed-slider">Scale:</label>
-        <input type="range" id="speed-slider" min="10" max="5000" value="10" step="10" />
-        <span id="speed-label">10×</span>
+        <input type="range" id="speed-slider" min="10" max="5000" value="500" step="10" />
+        <span id="speed-label">500×</span>
       </div>
 
       <div class="control-group buttons">
         <button id="btn-load" class="btn-accent">📡 Load Roads</button>
         <button id="btn-run" disabled>▶ Run</button>
+        <button id="btn-run-all" disabled title="Run every algorithm on the current start/goal">⏩ Run All</button>
+        <button id="btn-verify" disabled title="Silently run Dijkstra and verify the most recent result is optimal">🧪 Verify</button>
+        <button id="btn-cancel" disabled title="Cancel the current run / batch">⏹ Cancel</button>
         <button id="btn-clear">✕ Clear</button>
+        <a id="link-tests" href="../test.html" target="_blank" title="Open the test harness in a new tab">🧪 Tests</a>
       </div>
     </div>
 
@@ -56,20 +60,40 @@
         <span id="stat-network">Network: —</span>
         <span id="stat-explored">Explored: —</span>
         <span id="stat-distance">Dist: —</span>
-        <span id="stat-time">Time: —</span>
+        <span id="stat-time">Calc: —</span>
       </div>
     </div>
 
     <!-- Map -->
     <div id="map"></div>
 
-    <!-- Run History (Layer Toggles) -->
+    <!-- Run History (comparison table) -->
     <div id="history-panel" class="hidden">
       <div id="history-header">
-        <span>📊 Runs</span>
-        <button id="btn-clear-history" title="Clear all runs">✕</button>
+        <span>📊 Comparison</span>
+        <div class="history-header-actions">
+          <button id="btn-history-collapse" title="Collapse / expand">▾</button>
+          <button id="btn-clear-history" title="Clear all runs">✕</button>
+        </div>
       </div>
-      <div id="history-list"></div>
+      <div id="history-body">
+        <table id="history-table">
+          <thead>
+            <tr>
+              <th class="col-color"></th>
+              <th class="col-algo sortable" data-sort="algorithm">Algorithm</th>
+              <th class="col-num sortable" data-sort="dist">Dist (km)</th>
+              <th class="col-num sortable" data-sort="delta">Δ</th>
+              <th class="col-num sortable" data-sort="explored">Explored</th>
+              <th class="col-num sortable" data-sort="time">Time (ms)</th>
+              <th class="col-status" title="✓ optimal · ≈ heuristic · ✗ failed validation">·</th>
+              <th class="col-eye"></th>
+            </tr>
+          </thead>
+          <tbody id="history-tbody"></tbody>
+        </table>
+        <div id="path-groups" class="path-groups"></div>
+      </div>
     </div>
 
     <!-- Info panel -->

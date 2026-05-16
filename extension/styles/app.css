@@ -273,7 +273,7 @@ button:disabled {
 
 #info-content a { color: var(--accent-blue); }
 
-/* History panel — algorithm run comparisons */
+/* History panel — comparison table */
 #history-panel {
   position: absolute;
   bottom: 20px;
@@ -282,13 +282,17 @@ button:disabled {
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: 8px;
-  min-width: 200px;
-  max-width: 300px;
+  min-width: 420px;
+  max-width: 560px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 #history-panel.hidden { display: none; }
+
+#history-panel.collapsed #history-body { display: none; }
 
 #history-header {
   display: flex;
@@ -300,6 +304,8 @@ button:disabled {
   font-size: 12px;
   font-weight: 600;
 }
+
+.history-header-actions { display: flex; gap: 4px; }
 
 #history-header button {
   background: none;
@@ -316,50 +322,72 @@ button:disabled {
   background: rgba(248, 81, 73, 0.1);
 }
 
-#history-list {
-  max-height: 200px;
+#btn-history-collapse:hover { color: var(--accent-blue) !important; background: rgba(88,166,255,0.08) !important; }
+
+#history-body {
+  max-height: 320px;
   overflow-y: auto;
 }
 
-.history-entry {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border-color);
+#history-table {
+  width: 100%;
+  border-collapse: collapse;
   font-size: 11px;
-  transition: opacity 0.2s;
-}
-
-.history-entry:last-child { border-bottom: none; }
-
-.history-entry.history-hidden { opacity: 0.35; }
-
-.history-color {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-}
-
-.history-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.history-algo {
-  font-weight: 600;
-  color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.history-stats {
-  color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 10px;
+}
+
+#history-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-weight: 600;
+  padding: 4px 6px;
+  text-align: left;
+  border-bottom: 1px solid var(--border-color);
+  white-space: nowrap;
+  user-select: none;
+}
+
+#history-table th.sortable { cursor: pointer; }
+#history-table th.sortable:hover { color: var(--accent-blue); }
+#history-table th.sort-asc::after { content: ' ▲'; }
+#history-table th.sort-desc::after { content: ' ▼'; }
+
+#history-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid rgba(48, 54, 61, 0.5);
+  white-space: nowrap;
+}
+
+#history-table tbody tr {
+  transition: background 0.1s, opacity 0.2s;
+}
+
+#history-table tbody tr:hover { background: rgba(88, 166, 255, 0.06); }
+
+#history-table tr.history-hidden { opacity: 0.35; }
+#history-table tr.history-best td { color: var(--accent-green); font-weight: 600; }
+#history-table tr.history-bad td.col-status { color: var(--accent-red); }
+
+.col-color { width: 14px; }
+.col-num   { text-align: right; }
+.col-status { text-align: center; width: 18px; }
+.col-eye   { width: 22px; text-align: center; }
+
+.dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  vertical-align: middle;
+}
+
+.col-algo {
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  font-weight: 600;
 }
 
 .history-eye {
@@ -367,15 +395,56 @@ button:disabled {
   border: none !important;
   color: var(--text-secondary);
   cursor: pointer;
-  padding: 2px 4px;
-  font-size: 14px;
-  flex-shrink: 0;
+  padding: 0;
+  font-size: 13px;
   transition: color 0.15s;
 }
+.history-eye:hover { color: var(--text-primary) !important; }
 
-.history-eye:hover {
-  color: var(--text-primary) !important;
+/* Path equivalence groups */
+.path-groups {
+  border-top: 1px solid var(--border-color);
+  padding: 6px 10px;
+  font-size: 10px;
+  color: var(--text-secondary);
 }
+.path-groups:empty { display: none; }
+.path-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+.path-group .label { color: var(--text-secondary); }
+.path-group .members { color: var(--text-primary); }
+
+/* Δ column coloring */
+.delta-zero { color: var(--accent-green); }
+.delta-pos  { color: var(--accent-gold); }
+.delta-neg  { color: var(--accent-red); }   /* shouldn't happen — would mean better than Dijkstra */
+.delta-na   { color: var(--text-secondary); opacity: 0.6; }
+
+/* Tests link (styled like a button to fit the toolbar) */
+#link-tests {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background 0.15s, border-color 0.15s;
+  display: inline-flex;
+  align-items: center;
+}
+#link-tests:hover { background: var(--border-color); border-color: var(--text-secondary); }
+
+#btn-cancel {
+  background: #6e3630;
+  border-color: #f85149;
+}
+#btn-cancel:hover:not(:disabled) { background: #8b3e35; }
 
 /* Loading state */
 @keyframes pulse {

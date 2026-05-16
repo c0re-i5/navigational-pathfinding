@@ -316,6 +316,7 @@ function bidirectionalSearch(graph, start, goal) {
       phase: isForward ? 'forward' : 'backward'
     });
 
+    // Meeting check at expansion (cheap; catches the common case)
     if (otherG.has(node)) {
       const total = g + otherG.get(node);
       if (total < bestCost) {
@@ -332,6 +333,17 @@ function bidirectionalSearch(graph, start, goal) {
         fromMap.set(next, node);
         const target = isForward ? goal : start;
         heap.push(newG + graph.heuristic(next, target), next);
+
+        // Meeting check at relaxation: this side just improved `next`,
+        // so if the other side already reached it, we have a fresh
+        // candidate path that the expansion-time check would have missed.
+        if (otherG.has(next)) {
+          const total = newG + otherG.get(next);
+          if (total < bestCost) {
+            bestCost = total;
+            bestMeeting = next;
+          }
+        }
       }
     }
   }
@@ -1031,6 +1043,18 @@ function _convergentWavePass(graph, start, goal, straightLine, corridorMultiplie
       if (newG < (gMap.get(next) ?? Infinity)) {
         gMap.set(next, newG);
         fromMap.set(next, node);
+
+        // Relaxation-time meeting check: if the opposite front has
+        // already reached `next`, we just improved this side's g, so
+        // recompute the meeting cost before the heap settles.
+        if (otherG.has(next)) {
+          const total = newG + otherG.get(next);
+          if (total < bestCost) {
+            bestCost = total;
+            bestMeeting = next;
+          }
+          updateResonance(next);
+        }
 
         const target = isForward ? goal : start;
         let h = graph.heuristic(next, target);
@@ -1812,7 +1836,24 @@ function entangledFrontierAmplification(graph, start, goal) {
       if (ng < (gMap.get(next) ?? Infinity)) {
         gMap.set(next, ng);
         fromMap.set(next, node);
-        if (closed.has(next)) closed.delete(next);  // re-open with better g
+
+        // Relaxation-time meeting check (otherwise bestCost can lag
+        // behind the actual best-known crossing).
+        if (otherG.has(next)) {
+          const total = ng + otherG.get(next);
+          if (total < bestCost) {
+            bestCost = total;
+            meetingNode = next;
+          }
+        }
+
+        // Note: do NOT re-open closed nodes here. The entanglement
+        // boost shifts priorities but the underlying g-values still
+        // monotonically decrease, and re-opening duplicates work
+        // without improving cost. If `next` is closed, it already
+        // committed to a g — we'll catch a better meeting via the
+        // relaxation check above.
+        if (closed.has(next)) continue;
 
         const h = graph.heuristic(next, target);
         const entanglement = getEntanglement(next, direction);
@@ -1925,4 +1966,83 @@ function runAlgorithm(algorithmId, graph, start, goal) {
     case 'efa':              return entangledFrontierAmplification(graph, start, goal);
     default:                 return astarSearch(graph, start, goal);
   }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Algorithm metadata — single source of truth for UI + tests
+// ═══════════════════════════════════════════════════════════════════════
+// `optimal` is the algorithm's correctness contract on weighted graphs
+// with a consistent heuristic (haversine on road networks):
+//   - 'distance': guaranteed shortest path by edge-weight sum
+//   - 'hops':     guaranteed fewest edges (BFS — not distance-optimal)
+//   - 'heuristic': may return a suboptimal path (typically <= 1.x * opt)
+// ═══════════════════════════════════════════════════════════════════════
+
+const ALGORITHMS = [
+  { id: 'bfs',               label: 'BFS (by hops)',                  name: 'BFS',                       optimal: 'hops'      },
+  { id: 'dijkstra',          label: 'Dijkstra',                       name: 'Dijkstra',                  optimal: 'distance'  },
+  { id: 'astar',             label: 'A* (Haversine)',                 name: 'A*',                        optimal: 'distance'  },
+  { id: 'bidirectional',     label: 'Bidirectional A*',               name: 'Bidirectional A*',          optimal: 'distance'  },
+  { id: 'convergent-wave',   label: 'Convergent Wave ⚡',             name: 'Convergent Wave',           optimal: 'distance'  },
+  { id: 'surge',             label: 'Surge ⚡⚡',                      name: 'Surge',                     optimal: 'distance'  },
+  { id: 'surge-sprint',      label: 'Surge Sprint 💨',                name: 'Surge Sprint',              optimal: 'heuristic' },
+  { id: 'surge-precise',     label: 'Surge Precise 🎯',               name: 'Surge Precise',             optimal: 'distance'  },
+  { id: 'greedy',            label: 'Greedy Best-First',              name: 'Greedy',                    optimal: 'heuristic' },
+  { id: 'wave-interference', label: 'Wave Interference ✨',           name: 'Wave Interference',         optimal: 'distance'  },
+  { id: 'phased-wave',       label: 'Phased Wave Interferometry 🌀',  name: 'Phased Wave Interferometry',optimal: 'distance'  },
+  { id: 'qcc',               label: 'Quantum Corridor Collapse 🔬',   name: 'Quantum Corridor',          optimal: 'heuristic' },
+  { id: 'efa',               label: 'Entangled Frontier ⚛️',          name: 'Entangled Frontier',        optimal: 'heuristic' },
+];
+
+const ALGORITHM_BY_ID = Object.fromEntries(ALGORITHMS.map(a => [a.id, a]));
+const ALGORITHM_BY_NAME = Object.fromEntries(ALGORITHMS.map(a => [a.name, a]));
+
+// ═══════════════════════════════════════════════════════════════════════
+// Result validation — used by Verify button and the test suite
+// ═══════════════════════════════════════════════════════════════════════
+// Returns { ok, errors:[], cost, hops } for a given result on a graph.
+//   - Verifies path[0] === start, path[-1] === goal
+//   - Verifies each (path[i], path[i+1]) is a real directed edge
+//   - Recomputes cost from edge weights and compares to result.cost
+//     within `tolerance` (default 1e-6 relative)
+// ═══════════════════════════════════════════════════════════════════════
+
+function validatePath(graph, result, start, goal, tolerance = 1e-6) {
+  const errors = [];
+  const path = result.path || [];
+
+  if (path.length === 0) {
+    // "No path" is a valid result; just report it.
+    return { ok: true, empty: true, errors, cost: Infinity, hops: 0 };
+  }
+  if (path[0] !== start) errors.push(`path[0] (${path[0]}) !== start (${start})`);
+  if (path[path.length - 1] !== goal) errors.push(`path[-1] (${path[path.length-1]}) !== goal (${goal})`);
+
+  let recomputed = 0;
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = path[i], b = path[i + 1];
+    const edges = graph.getNeighbors(a);
+    const edge = edges.find(e => e.node === b);
+    if (!edge) {
+      errors.push(`No edge ${a} → ${b} at hop ${i}`);
+      recomputed = Infinity;
+      break;
+    }
+    recomputed += edge.cost;
+  }
+
+  if (Number.isFinite(recomputed) && Number.isFinite(result.cost)) {
+    const rel = Math.abs(recomputed - result.cost) / Math.max(recomputed, 1);
+    if (rel > tolerance) {
+      errors.push(`reported cost ${result.cost.toFixed(3)} != recomputed ${recomputed.toFixed(3)} (rel ${rel.toExponential(2)})`);
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    empty: false,
+    errors,
+    cost: recomputed,
+    hops: path.length - 1,
+  };
 }

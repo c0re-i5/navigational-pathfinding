@@ -578,16 +578,18 @@ Best for:    Large road networks; wide-area searches where bidirectional
 
 | Algorithm | Time | Space | Optimal | Novel |
 |-----------|------|-------|---------|-------|
-| BFS | O(V+E) | O(V) | Unweighted | No |
-| Dijkstra | O((V+E)logV) | O(V) | Yes | No |
-| A* | O((V+E)logV) | O(V) | Yes | No |
-| Bidirectional A* | O(b^(d/2)) | O(b^(d/2)) | Yes | No |
+| BFS | O(V+E) | O(V) | Hops only | No |
+| Dijkstra | O((V+E)logV) | O(V) | Distance | No |
+| A* | O((V+E)logV) | O(V) | Distance | No |
+| Bidirectional A* | O(b^(d/2)) | O(b^(d/2)) | Distance | No |
 | Greedy Best-First | O(V+E) | O(V) | No | No |
-| Conway Bucket A* | O(V+E) | O(V+K) | Yes | Partial |
-| **Wave Interference** | **O(V+E + (V+E)logV)** | **O(V)** | **Yes** | **Yes** |
-| **Phased Wave Interferometry** | **O(k(V+E) + (V+E)logV)** | **O(V)** | **Yes** | **Yes** |
-| **Convergent Wave** | **O(V·k + (V+E)logV)** | **O(V)** | **Yes** | **Yes** |
-| **Surge** | **O((V+E)logV)** | **O(V)** | **Yes** | **Yes** |
+| Conway Bucket A* | O(V+E) | O(V+K) | Distance | Partial |
+| **Wave Interference** | **O(V+E + (V+E)logV)** | **O(V)** | **Distance** | **Yes** |
+| **Phased Wave Interferometry** | **O(k(V+E) + (V+E)logV)** | **O(V)** | **Distance** | **Yes** |
+| **Convergent Wave** | **O(V·k + (V+E)logV)** | **O(V)** | **Distance** | **Yes** |
+| **Surge** | **O((V+E)logV)** | **O(V)** | **Distance** | **Yes** |
+| **Surge Precise** | **O((V+E)logV)** | **O(V)** | **Distance** | **Yes** |
+| **Surge Sprint** | **O((V+E)logV)** | **O(V)** | **Heuristic** | **Yes** |
 | **Quantum Corridor Collapse** | **O(V + (V+E)logV)** | **O(V)** | **Heuristic** | **Yes** |
 | **Entangled Frontier** | **O((V+E)logV)** | **O(V)** | **Heuristic** | **Yes** |
 
@@ -596,7 +598,31 @@ Best for:    Large road networks; wide-area searches where bidirectional
 - Convergent Wave adds O(V·k) for k relaxation iterations of the potential field.
 - Surge adds O(V) for the greedy sprint, then runs A* with ceiling pruning that
   typically explores ~50% fewer nodes than standard A*.
+- **Surge Precise** is the optimality-first variant — pure A* (w=1) with ceiling
+  pruning. Slower than Surge but always returns the shortest path.
+- **Surge Sprint** is the speed-first variant — aggressive weight (w=3), stops
+  at first goal touch, no verification pass. Explores the fewest nodes of any
+  algorithm in the suite but is not guaranteed optimal.
 - Quantum Corridor Collapse adds O(V) for spatial index + greedy sprint, then
   runs A* in progressively tighter spatial corridors.
+
+---
+
+## Correctness Notes (JS port)
+
+The browser implementations of every bidirectional algorithm
+(`bidirectionalSearch`, `convergentWaveSearch`, `entangledFrontierAmplification`)
+check the frontier-meeting condition at *edge-relaxation time*, not only at
+expansion time. When the relaxation `g[next] = g[node] + cost` is accepted and
+`next` is already known to the opposite frontier, the meeting cost is updated
+immediately. Without this check the search can miss an improved meeting
+between the moment a node is first relaxed and the moment it is finally popped
+from the heap, producing suboptimal paths even with an admissible heuristic.
+
+Validation lives in `validatePath(graph, result, start, goal)` (exported from
+`extension/src/algorithms/pathfinding.js`). It re-derives the cost from edge
+weights, checks endpoints and connectivity, and is used by both the in-app
+**🧪 Verify** button and the standalone test harness.
+
 - Entangled Frontier adds O(1) per-node entanglement lookup; Grover amplification
   rebuilds heaps every 50 expansions at O(heap_size) cost per round.

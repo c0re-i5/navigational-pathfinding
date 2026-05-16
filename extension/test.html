@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>🧪 Pathfinding Test Harness</title>
+  <link rel="stylesheet" href="styles/app.css">
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif;
+           background: var(--bg-primary); color: var(--text-primary); }
+    #wrap { max-width: 1100px; margin: 0 auto; padding: 20px; }
+    h1 { margin: 0 0 4px; }
+    .subtitle { color: var(--text-secondary); margin: 0 0 20px; }
+    section { background: var(--bg-secondary); border: 1px solid var(--border-color);
+              border-radius: 8px; padding: 16px; margin-bottom: 20px; }
+    section h2 { margin: 0 0 8px; font-size: 16px; }
+    section .desc { color: var(--text-secondary); font-size: 13px; margin-bottom: 12px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    button { background: var(--accent-blue); color: white; border: none; padding: 8px 14px;
+             border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 13px; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.secondary { background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-color); }
+    label { font-size: 13px; color: var(--text-secondary); display: inline-flex; gap: 4px; align-items: center; }
+    input[type=number] { background: var(--bg-primary); border: 1px solid var(--border-color);
+                         color: var(--text-primary); padding: 4px 8px; border-radius: 4px; width: 70px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--border-color); }
+    th { color: var(--text-secondary); font-weight: 600; }
+    td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .pass { color: var(--accent-green); font-weight: 600; }
+    .fail { color: var(--accent-red); font-weight: 600; }
+    .warn { color: var(--accent-gold); font-weight: 600; }
+    .skip { color: var(--text-secondary); }
+    pre { background: var(--bg-primary); padding: 10px; border-radius: 4px;
+          overflow-x: auto; font-size: 12px; max-height: 200px; }
+    .summary { font-weight: 600; margin: 8px 0; padding: 8px 12px;
+               border-radius: 6px; background: var(--bg-primary); }
+    .summary.green { border-left: 4px solid var(--accent-green); }
+    .summary.red   { border-left: 4px solid var(--accent-red); }
+    a.home { color: var(--accent-blue); text-decoration: none; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <h1>🧪 Pathfinding Test Harness</h1>
+    <p class="subtitle">
+      Standalone correctness / determinism / fuzz / benchmark tests for every algorithm.
+      &nbsp;·&nbsp; <a class="home" href="popup/popup.html">← back to app</a>
+    </p>
+
+    <!-- ────────── 1. Synthetic correctness ────────── -->
+    <section>
+      <h2>1. Synthetic Grid Correctness</h2>
+      <p class="desc">
+        Builds a small grid graph (with optional random walls), runs every algorithm
+        against ground-truth Dijkstra. Distance-optimal algorithms must match exactly;
+        heuristic ones must be ≤ 1.5× optimal.
+      </p>
+      <div class="controls">
+        <label>Grid: <input type="number" id="grid-size" value="12" min="4" max="40"></label>
+        <label>Wall %: <input type="number" id="grid-walls" value="20" min="0" max="50"></label>
+        <label>Seed: <input type="number" id="grid-seed" value="42"></label>
+        <button id="btn-grid">Run grid suite</button>
+      </div>
+      <div id="grid-summary"></div>
+      <div id="grid-results"></div>
+    </section>
+
+    <!-- ────────── 2. Property tests ────────── -->
+    <section>
+      <h2>2. Property Tests</h2>
+      <p class="desc">
+        For each algorithm: (a) <code>validatePath().ok === true</code>;
+        (b) determinism — same input twice gives identical path &amp; cost;
+        (c) start === goal returns trivial path.
+      </p>
+      <div class="controls">
+        <button id="btn-props">Run property tests</button>
+      </div>
+      <div id="props-summary"></div>
+      <div id="props-results"></div>
+    </section>
+
+    <!-- ────────── 3. Fuzzer ────────── -->
+    <section>
+      <h2>3. Real-Network Fuzzer</h2>
+      <p class="desc">
+        Picks N random start/goal pairs on a real OSM graph, runs every algorithm,
+        and reports disagreements (cost &amp; path) against Dijkstra. To run, open the
+        app first and load a road area — the graph snapshot is pulled from
+        <code>window.opener</code>, or you can run on the synthetic grid as a
+        fallback.
+      </p>
+      <div class="controls">
+        <label>Pairs: <input type="number" id="fuzz-pairs" value="20" min="1" max="200"></label>
+        <button id="btn-fuzz">Fuzz with real graph</button>
+        <button id="btn-fuzz-grid" class="secondary">Fuzz with synthetic grid</button>
+      </div>
+      <div id="fuzz-summary"></div>
+      <div id="fuzz-results"></div>
+    </section>
+
+    <!-- ────────── 4. Benchmark ────────── -->
+    <section>
+      <h2>4. Benchmark</h2>
+      <p class="desc">
+        Median / p95 wall time and nodes explored over N random pairs.
+        Uses the synthetic grid by default.
+      </p>
+      <div class="controls">
+        <label>Iterations: <input type="number" id="bench-iters" value="30" min="1" max="500"></label>
+        <label>Grid size: <input type="number" id="bench-grid" value="20" min="6" max="60"></label>
+        <button id="btn-bench">Run benchmark</button>
+        <button id="btn-bench-real" class="secondary">Benchmark real graph</button>
+      </div>
+      <div id="bench-summary"></div>
+      <div id="bench-results"></div>
+    </section>
+  </div>
+
+  <!-- Pathfinding source (must load before the test harness) -->
+  <script src="src/algorithms/pathfinding.js"></script>
+
+  <script>
+  // ════════════════════════════════════════════════════════
+  // GridGraph — a synthetic graph that implements the
+  // same interface as RoadGraph (getNeighbors / heuristic /
+  // getNodeLatLng / snapToNearest).
+  // ════════════════════════════════════════════════════════
+
+  function mulberry32(seed) {
+    return function () {
+      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+      let t = seed;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  class GridGraph {
+    /**
+     * @param {number} size  side length
+     * @param {number} wallPct  percent of cells walled (0..100)
+     * @param {number} seed
+     */
+    constructor(size, wallPct, seed) {
+      this.size = size;
+      const rng = mulberry32(seed);
+      this.walls = new Set();
+      // never wall (0,0) or (size-1,size-1)
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          if ((x === 0 && y === 0) || (x === size - 1 && y === size - 1)) continue;
+          if (rng() * 100 < wallPct) this.walls.add(`${x},${y}`);
+        }
+      }
+      this.nodes = [];
+      for (let y = 0; y < size; y++)
+        for (let x = 0; x < size; x++)
+          if (!this.walls.has(`${x},${y}`)) this.nodes.push(`${x},${y}`);
+    }
+
+    parse(id) { const [x, y] = id.split(',').map(Number); return { x, y }; }
+
+    getNeighbors(id) {
+      const { x, y } = this.parse(id);
+      const out = [];
+      const deltas = [[1,0,1],[-1,0,1],[0,1,1],[0,-1,1],
+                      [1,1,Math.SQRT2],[1,-1,Math.SQRT2],
+                      [-1,1,Math.SQRT2],[-1,-1,Math.SQRT2]];
+      for (const [dx, dy, c] of deltas) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= this.size || ny >= this.size) continue;
+        const nid = `${nx},${ny}`;
+        if (this.walls.has(nid)) continue;
+        out.push({ node: nid, cost: c });
+      }
+      return out;
+    }
+
+    /** Octile heuristic — admissible for 8-way grid with unit/√2 costs */
+    heuristic(a, b) {
+      const A = this.parse(a), B = this.parse(b);
+      const dx = Math.abs(A.x - B.x), dy = Math.abs(A.y - B.y);
+      return (dx + dy) + (Math.SQRT2 - 2) * Math.min(dx, dy);
+    }
+
+    getNodeLatLng(id) {
+      const { x, y } = this.parse(id);
+      // Map grid → fake lat/lng so the real haversine in pathfinding is reasonable
+      // (some algorithms call graph.getNodeLatLng but not heuristic directly).
+      return { lat: 0.0 + y * 0.0001, lng: 0.0 + x * 0.0001 };
+    }
+
+    snapToNearest(_lat, _lng) {
+      return { nodeId: this.nodes[0], distance: 0 };
+    }
+
+    get nodeCount() { return this.nodes.length; }
+    get edgeCount() { return this.nodes.reduce((s, n) => s + this.getNeighbors(n).length, 0); }
+  }
+
+  // ════════════════════════════════════════════════════════
+  // Test helpers
+  // ════════════════════════════════════════════════════════
+
+  function $(id) { return document.getElementById(id); }
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c =>
+      ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  }
+  function tag(name, attrs = {}, text = '') {
+    const e = document.createElement(name);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (text) e.textContent = text;
+    return e;
+  }
+  function median(arr) {
+    if (arr.length === 0) return 0;
+    const s = [...arr].sort((a, b) => a - b);
+    const m = Math.floor(s.length / 2);
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  }
+  function percentile(arr, p) {
+    if (arr.length === 0) return 0;
+    const s = [...arr].sort((a, b) => a - b);
+    return s[Math.min(s.length - 1, Math.floor(s.length * p))];
+  }
+
+  /** Pick a (start, goal) pair where Dijkstra finds *some* path. */
+  function pickConnectedPair(graph, rng, tries = 50) {
+    const nodes = graph.nodes ? Array.from(graph.nodes.keys ? graph.nodes.keys() : graph.nodes) : [];
+    for (let i = 0; i < tries; i++) {
+      const a = nodes[Math.floor(rng() * nodes.length)];
+      const b = nodes[Math.floor(rng() * nodes.length)];
+      if (a === b) continue;
+      const r = dijkstraSearch(graph, a, b);
+      if (r.path.length > 0) return [a, b];
+    }
+    return null;
+  }
+
+  // ════════════════════════════════════════════════════════
+  // 1. Synthetic grid suite
+  // ════════════════════════════════════════════════════════
+
+  $('btn-grid').addEventListener('click', () => {
+    const size = +$('grid-size').value, walls = +$('grid-walls').value, seed = +$('grid-seed').value;
+    const out = $('grid-results'), sumEl = $('grid-summary');
+    out.innerHTML = ''; sumEl.innerHTML = '<em>Building grid…</em>';
+
+    const graph = new GridGraph(size, walls, seed);
+    const rng = mulberry32(seed ^ 0xABCDEF);
+    const pair = pickConnectedPair(graph, rng);
+    if (!pair) {
+      sumEl.innerHTML = '<div class="summary red">No connected pair found — try fewer walls.</div>';
+      return;
+    }
+    const [start, goal] = pair;
+    const truth = dijkstraSearch(graph, start, goal);
+
+    const table = tag('table');
+    table.innerHTML = `<thead><tr>
+      <th>Algorithm</th><th>Optimal kind</th>
+      <th class="num">Cost</th><th class="num">vs Dijkstra</th>
+      <th class="num">Explored</th><th class="num">Hops</th>
+      <th>Validate</th><th>Verdict</th></tr></thead>`;
+    const tbody = tag('tbody');
+    table.appendChild(tbody);
+
+    let pass = 0, fail = 0;
+    for (const algo of ALGORITHMS) {
+      let result, errMsg = null;
+      try { result = runAlgorithm(algo.id, graph, start, goal); }
+      catch (e) { errMsg = e.message; }
+
+      const tr = tag('tr');
+      if (errMsg) {
+        tr.innerHTML = `<td>${escapeHtml(algo.label)}</td><td>${algo.optimal}</td>
+          <td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td>
+          <td class="fail">threw</td><td class="fail">FAIL: ${escapeHtml(errMsg)}</td>`;
+        fail++; tbody.appendChild(tr); continue;
+      }
+
+      const v = validatePath(graph, result, start, goal);
+      const ratio = (result.cost && truth.cost) ? (result.cost / truth.cost) : Infinity;
+
+      let verdict = '', cls = '';
+      if (!v.ok) { verdict = 'invalid path'; cls = 'fail'; fail++; }
+      else if (result.path.length === 0) { verdict = 'no path'; cls = 'warn'; }
+      else if (algo.optimal === 'distance') {
+        if (Math.abs(result.cost - truth.cost) < 1e-6) { verdict = 'optimal ✓'; cls = 'pass'; pass++; }
+        else { verdict = `not optimal (${((ratio-1)*100).toFixed(2)}% over)`; cls = 'fail'; fail++; }
+      } else if (algo.optimal === 'heuristic') {
+        if (ratio <= 1.5) { verdict = `within 1.5× ✓ (${ratio.toFixed(3)}×)`; cls = 'pass'; pass++; }
+        else { verdict = `exceeds 1.5× (${ratio.toFixed(3)}×)`; cls = 'warn'; }
+      } else if (algo.optimal === 'hops') {
+        verdict = 'hop-optimal (skipped)'; cls = 'skip';
+      }
+
+      tr.innerHTML = `<td>${escapeHtml(algo.label)}</td><td>${algo.optimal}</td>
+        <td class="num">${result.cost?.toFixed(3) ?? '—'}</td>
+        <td class="num">${truth.cost ? ratio.toFixed(3)+'×' : '—'}</td>
+        <td class="num">${result.explored}</td>
+        <td class="num">${result.path.length - 1}</td>
+        <td class="${v.ok ? 'pass' : 'fail'}">${v.ok ? 'ok' : v.errors.join('; ')}</td>
+        <td class="${cls}">${verdict}</td>`;
+      tbody.appendChild(tr);
+    }
+
+    sumEl.innerHTML = `<div class="summary ${fail === 0 ? 'green' : 'red'}">
+      ${pass} passed · ${fail} failed · grid ${size}×${size}, walls ${walls}%, ground-truth = ${truth.cost.toFixed(3)}
+    </div>`;
+    out.appendChild(table);
+  });
+
+  // ════════════════════════════════════════════════════════
+  // 2. Property tests
+  // ════════════════════════════════════════════════════════
+
+  $('btn-props').addEventListener('click', () => {
+    const out = $('props-results'), sumEl = $('props-summary');
+    out.innerHTML = ''; sumEl.innerHTML = '<em>Running…</em>';
+
+    const graph = new GridGraph(15, 15, 7);
+    const rng = mulberry32(7);
+    const pair = pickConnectedPair(graph, rng);
+    if (!pair) { sumEl.innerHTML = '<div class="summary red">No connected pair.</div>'; return; }
+    const [start, goal] = pair;
+
+    const table = tag('table');
+    table.innerHTML = `<thead><tr>
+      <th>Algorithm</th><th>validatePath</th><th>Determinism</th>
+      <th>start=goal trivial</th><th>Verdict</th></tr></thead>`;
+    const tbody = tag('tbody');
+    table.appendChild(tbody);
+
+    let pass = 0, fail = 0;
+    for (const algo of ALGORITHMS) {
+      let validateOk = '·', detOk = '·', trivOk = '·', verdict = 'PASS', cls = 'pass', failed = false;
+      try {
+        const r1 = runAlgorithm(algo.id, graph, start, goal);
+        const v = validatePath(graph, r1, start, goal);
+        validateOk = v.ok ? '✓' : `✗ ${v.errors.join('; ')}`;
+        if (!v.ok) { failed = true; }
+
+        const r2 = runAlgorithm(algo.id, graph, start, goal);
+        const same = r1.path.length === r2.path.length &&
+                     r1.path.every((n, i) => n === r2.path[i]) &&
+                     Math.abs((r1.cost||0) - (r2.cost||0)) < 1e-9;
+        detOk = same ? '✓' : '✗ differs';
+        if (!same) failed = true;
+
+        const t = runAlgorithm(algo.id, graph, start, start);
+        const trivOkBool = t.path.length === 1 && t.path[0] === start &&
+                           Math.abs((t.cost ?? 0)) < 1e-9;
+        trivOk = trivOkBool ? '✓' : `✗ path=${JSON.stringify(t.path)} cost=${t.cost}`;
+        if (!trivOkBool) failed = true;
+
+      } catch (e) {
+        validateOk = `threw: ${e.message}`; failed = true;
+      }
+      if (failed) { verdict = 'FAIL'; cls = 'fail'; fail++; } else { pass++; }
+
+      const tr = tag('tr');
+      tr.innerHTML = `<td>${escapeHtml(algo.label)}</td>
+        <td class="${validateOk.startsWith('✓') ? 'pass' : 'fail'}">${escapeHtml(validateOk)}</td>
+        <td class="${detOk.startsWith('✓') ? 'pass' : 'fail'}">${escapeHtml(detOk)}</td>
+        <td class="${trivOk.startsWith('✓') ? 'pass' : 'fail'}">${escapeHtml(trivOk)}</td>
+        <td class="${cls}">${verdict}</td>`;
+      tbody.appendChild(tr);
+    }
+
+    sumEl.innerHTML = `<div class="summary ${fail === 0 ? 'green' : 'red'}">${pass} passed · ${fail} failed</div>`;
+    out.appendChild(table);
+  });
+
+  // ════════════════════════════════════════════════════════
+  // 3. Fuzzer
+  // ════════════════════════════════════════════════════════
+
+  function getRealGraph() {
+    if (window.opener && window.opener._pathfinder && window.opener._pathfinder.state.graph) {
+      return window.opener._pathfinder.state.graph;
+    }
+    return null;
+  }
+
+  function fuzz(graph, n, label) {
+    const out = $('fuzz-results'), sumEl = $('fuzz-summary');
+    out.innerHTML = ''; sumEl.innerHTML = `<em>Fuzzing on ${label}…</em>`;
+
+    const rng = mulberry32(0x12345);
+    // RoadGraph stores nodes as a Map; GridGraph as an array.
+    const nodeIds = graph.nodes instanceof Map
+      ? Array.from(graph.nodes.keys())
+      : Array.from(graph.nodes);
+
+    if (nodeIds.length < 2) {
+      sumEl.innerHTML = '<div class="summary red">Graph too small.</div>'; return;
+    }
+
+    // Aggregate per algorithm: fails, disagreements, max overshoot.
+    const stats = {};
+    for (const a of ALGORITHMS) stats[a.id] = { fails: 0, invalid: 0, suboptimal: 0, maxOver: 0, ran: 0 };
+
+    let usedPairs = 0;
+    for (let i = 0; i < n; i++) {
+      const a = nodeIds[Math.floor(rng() * nodeIds.length)];
+      const b = nodeIds[Math.floor(rng() * nodeIds.length)];
+      if (a === b) continue;
+      const truth = dijkstraSearch(graph, a, b);
+      if (truth.path.length === 0) continue;
+      usedPairs++;
+
+      for (const algo of ALGORITHMS) {
+        const s = stats[algo.id];
+        s.ran++;
+        let r;
+        try { r = runAlgorithm(algo.id, graph, a, b); }
+        catch (e) { s.fails++; continue; }
+        const v = validatePath(graph, r, a, b);
+        if (!v.ok || r.path.length === 0) { s.invalid++; continue; }
+        if (algo.optimal === 'distance' && Math.abs(r.cost - truth.cost) > 1e-6) {
+          s.suboptimal++;
+          s.maxOver = Math.max(s.maxOver, (r.cost - truth.cost) / truth.cost);
+        } else if (algo.optimal === 'heuristic') {
+          const over = (r.cost - truth.cost) / truth.cost;
+          if (over > 0) s.maxOver = Math.max(s.maxOver, over);
+        }
+      }
+    }
+
+    const table = tag('table');
+    table.innerHTML = `<thead><tr><th>Algorithm</th><th>kind</th>
+      <th class="num">Ran</th><th class="num">Threw</th><th class="num">Invalid</th>
+      <th class="num">Suboptimal</th><th class="num">Max overshoot</th>
+      <th>Verdict</th></tr></thead>`;
+    const tbody = tag('tbody');
+    let totalFail = 0;
+    for (const algo of ALGORITHMS) {
+      const s = stats[algo.id];
+      let cls = 'pass', verdict = 'OK';
+      if (s.fails || s.invalid) { cls = 'fail'; verdict = 'FAIL'; totalFail++; }
+      else if (algo.optimal === 'distance' && s.suboptimal) { cls = 'fail'; verdict = `${s.suboptimal} suboptimal`; totalFail++; }
+      else if (algo.optimal === 'heuristic' && s.maxOver > 0.5) { cls = 'warn'; verdict = `>50% overshoot`; }
+      const tr = tag('tr');
+      tr.innerHTML = `<td>${escapeHtml(algo.label)}</td><td>${algo.optimal}</td>
+        <td class="num">${s.ran}</td><td class="num">${s.fails}</td>
+        <td class="num">${s.invalid}</td><td class="num">${s.suboptimal}</td>
+        <td class="num">${(s.maxOver * 100).toFixed(2)}%</td>
+        <td class="${cls}">${verdict}</td>`;
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+
+    sumEl.innerHTML = `<div class="summary ${totalFail === 0 ? 'green' : 'red'}">
+      ${usedPairs} connected pairs · ${ALGORITHMS.length} algorithms · ${totalFail} algorithm(s) failed on ${label}
+    </div>`;
+    out.appendChild(table);
+  }
+
+  $('btn-fuzz').addEventListener('click', () => {
+    const graph = getRealGraph();
+    if (!graph) {
+      $('fuzz-summary').innerHTML =
+        '<div class="summary red">No real graph available. Open the app, load roads, then re-open this page from there (so window.opener is set).</div>';
+      return;
+    }
+    fuzz(graph, +$('fuzz-pairs').value, `real OSM graph (${graph.nodeCount} nodes)`);
+  });
+  $('btn-fuzz-grid').addEventListener('click', () => {
+    fuzz(new GridGraph(20, 20, 99), +$('fuzz-pairs').value, 'synthetic 20×20 grid');
+  });
+
+  // ════════════════════════════════════════════════════════
+  // 4. Benchmark
+  // ════════════════════════════════════════════════════════
+
+  function bench(graph, iters, label) {
+    const out = $('bench-results'), sumEl = $('bench-summary');
+    out.innerHTML = ''; sumEl.innerHTML = `<em>Benchmarking on ${label}…</em>`;
+
+    const rng = mulberry32(0xBEEF);
+    const nodeIds = graph.nodes instanceof Map
+      ? Array.from(graph.nodes.keys())
+      : Array.from(graph.nodes);
+
+    // Pre-pick connected pairs so every algorithm runs on the same workload.
+    const pairs = [];
+    let tries = 0;
+    while (pairs.length < iters && tries < iters * 20) {
+      tries++;
+      const a = nodeIds[Math.floor(rng() * nodeIds.length)];
+      const b = nodeIds[Math.floor(rng() * nodeIds.length)];
+      if (a === b) continue;
+      const r = dijkstraSearch(graph, a, b);
+      if (r.path.length > 0) pairs.push([a, b]);
+    }
+    if (pairs.length === 0) { sumEl.innerHTML = '<div class="summary red">No connected pairs.</div>'; return; }
+
+    const rows = [];
+    for (const algo of ALGORITHMS) {
+      const times = [], explored = [];
+      for (const [a, b] of pairs) {
+        const t0 = performance.now();
+        let r;
+        try { r = runAlgorithm(algo.id, graph, a, b); }
+        catch { continue; }
+        times.push(performance.now() - t0);
+        explored.push(r.explored);
+      }
+      rows.push({
+        algo, n: times.length,
+        med: median(times), p95: percentile(times, 0.95),
+        medExp: median(explored),
+      });
+    }
+    rows.sort((a, b) => a.med - b.med);
+
+    const table = tag('table');
+    table.innerHTML = `<thead><tr><th>Rank</th><th>Algorithm</th>
+      <th class="num">N</th><th class="num">Median (ms)</th>
+      <th class="num">p95 (ms)</th><th class="num">Median explored</th></tr></thead>`;
+    const tbody = tag('tbody');
+    rows.forEach((r, i) => {
+      const tr = tag('tr');
+      tr.innerHTML = `<td>${i + 1}</td><td>${escapeHtml(r.algo.label)}</td>
+        <td class="num">${r.n}</td>
+        <td class="num">${r.med.toFixed(3)}</td>
+        <td class="num">${r.p95.toFixed(3)}</td>
+        <td class="num">${r.medExp.toFixed(0)}</td>`;
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+
+    sumEl.innerHTML = `<div class="summary green">${pairs.length} pairs · ranked by median time on ${label}</div>`;
+    out.appendChild(table);
+  }
+
+  $('btn-bench').addEventListener('click', () => {
+    const sz = +$('bench-grid').value;
+    bench(new GridGraph(sz, 15, 42), +$('bench-iters').value, `${sz}×${sz} grid`);
+  });
+  $('btn-bench-real').addEventListener('click', () => {
+    const graph = getRealGraph();
+    if (!graph) {
+      $('bench-summary').innerHTML = '<div class="summary red">No real graph available — open the app first.</div>';
+      return;
+    }
+    bench(graph, +$('bench-iters').value, `real OSM graph (${graph.nodeCount} nodes)`);
+  });
+  </script>
+</body>
+</html>

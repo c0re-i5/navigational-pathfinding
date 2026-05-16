@@ -242,11 +242,17 @@ class RoadRenderer {
    * Freeze the current explored+path layers as a history entry.
    * Creates fresh empty layers for the next run.
    *
+   * @param {string} algorithmName
+   * @param {string} color
+   * @param {object} stats
+   * @param {*} [id] optional external id so callers can correlate this
+   *                 entry with their own run record. Defaults to a fresh
+   *                 timestamp-based id.
    * @returns {object} The history entry (id, algorithm, color, stats, visible)
    */
-  saveToHistory(algorithmName, color, stats) {
+  saveToHistory(algorithmName, color, stats, id) {
     const entry = {
-      id: Date.now() + Math.random(),
+      id: id !== undefined ? id : (Date.now() + Math.random()),
       algorithm: algorithmName,
       color,
       stats,

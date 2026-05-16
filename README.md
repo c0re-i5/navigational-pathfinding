@@ -1,200 +1,199 @@
-# Navigational Pathfinding: From Dijkstra to Wave Interference
+# Navigational Pathfinding
 
-**How wave propagation, bit-level encoding tricks, and quantum-inspired interference create pathfinding algorithms that rival the classics — and what that teaches us about computation.**
-
-```
-ψ(x) = A·e^(iφ)    — "A wave carries amplitude AND phase.
-                       When two waves meet, they interfere.
-                       The shortest path is where they agree."
-```
-
-This repo picks up where [Bit Tricks and Wave Functions](https://github.com/c0re-i5/bit-tricks-and-wave-functions) and [Exploring: From FISR to Conway and Beyond](https://github.com/c0re-i5/exploring-from-fisr-to-conway-and-beyond) left off. Those repos showed:
-
-> **Repo 1:** *The representation of data has structure. That structure is a tool.*
+> *"A wave carries amplitude and phase. When two waves meet, they interfere.
+> The shortest path is where they agree."*
 >
-> **Repo 2:** *Every signal is a sum of waves. Decompose it right, and the impossible becomes trivial.*
+> ```
+> ψ(x) = A · e^(iφ)
+> ```
 
-This repo adds a third law and applies both previous insights to a real, interactive problem:
+**Thirteen pathfinding algorithms — classical to quantum-inspired — implemented from scratch in Python, ported to JavaScript, and validated end-to-end on real OpenStreetMap road networks.**
 
-> **Repo 3:** *Propagate waves through space. Let interference find the path.*
+A study in turning *physical* intuition (wave propagation, interference, electrical conductance, quantum entanglement) into *computational* tools — and proving the results hold up against Dijkstra on real maps, not toy grids.
 
-The culmination is **The Application** — a live browser demo where you drop two pins on a real OpenStreetMap road network, pick an algorithm, and watch it find the route in real time using actual road data, real distances, and one-way streets.
+This is the third entry in a trilogy:
 
-The scripts teach the theory. The Application proves it works.
+| | Repo | Insight |
+|---|---|---|
+| 1 | [From FISR to Conway and Beyond](https://github.com/c0re-i5/exploring-from-fisr-to-conway-and-beyond) | *Representation has structure. Structure is a tool.* |
+| 2 | [Bit Tricks and Wave Functions](https://github.com/c0re-i5/bit-tricks-and-wave-functions) | *Every signal is a sum of waves.* |
+| 3 | **this** | **Propagate waves through space. Let interference find the path.** |
 
-Each Python script is self-contained, uses only the standard library, and is meant to be read as much as run.
+---
 
-## The Scripts
+## At a glance
 
-Run them in order for the best experience, or jump to whatever catches your eye.
+| | |
+|---|---|
+| **Algorithms** | 13 — 5 classical, 8 novel |
+| **Optimal-by-distance** | 9 (proved via Dijkstra cross-check) |
+| **Heuristic / approximate** | 4 (bounded suboptimality measured) |
+| **Reference suite** | 100 random 80×80 grids · 100 % match against A\* reference |
+| **Stack** | Python 3.10+ (stdlib only) · vanilla JS · Leaflet · OpenStreetMap |
+| **Live app** | Click two points on a real map, watch any algorithm find the route |
+| **Test harness** | Synthetic correctness + property tests + real-graph fuzzer + benchmark |
 
-### 1. [`algorithms/01_classical_foundations.py`](algorithms/01_classical_foundations.py) — The Baselines
+---
 
-Every pathfinding algorithm you've heard of, built from scratch with clear explanations and visualizations.
+## The Algorithms
 
-**Topics:** BFS (unweighted shortest path) · Dijkstra's algorithm · A\* with heuristics · greedy best-first · bidirectional search · why A\* is optimal and how to prove it
+| Algorithm | Family | Optimality | One-liner |
+|---|---|---|---|
+| BFS | Classical | Hops | Expand in rings — shortest by edge count |
+| Dijkstra | Classical | Distance | The ground truth — always expand cheapest |
+| A\* | Classical | Distance | Dijkstra + admissible heuristic |
+| Bidirectional A\* | Classical | Distance | A\* from both ends, meet in the middle |
+| Greedy Best-First | Classical | None | Heuristic only — fast, suboptimal |
+| Convergent Wave ⚡ | Novel | Distance | Treats roads as a resistor network; conductance guides A\* |
+| Surge ⚡⚡ | Novel | Distance | Greedy sprint → cost ceiling → focused weighted A\* |
+| Surge Precise 🎯 | Novel | Distance | Pure A\* with ceiling pruning — provably optimal |
+| Surge Sprint 💨 | Novel | Heuristic | One-pass weighted A\* — fewest expansions of any algorithm |
+| Wave Interference ✨ | Novel | Distance | Complex waves from start & goal; interference field boosts A\* |
+| Phased Wave Interferometry 🌀 | Novel | Distance | Multi-phase interference — robust against single-phase artifacts |
+| Quantum Corridor Collapse 🔬 | Novel | Heuristic | Wavefunction collapse via multi-resolution spatial corridors |
+| Entangled Frontier ⚛️ | Novel | Heuristic | Bidirectional A\* with a shared entanglement register + Grover-style amplification |
 
-### 2. [`algorithms/02_spatial_indexing.py`](algorithms/02_spatial_indexing.py) — Making Maps Cache-Friendly
+The novel algorithms aren't analogies — they're *constructions*. Every quantum/physics term in this repo corresponds to a concrete data structure or scoring rule, and every "optimal" claim is verified by running Dijkstra side-by-side.
 
-The bit tricks from repo 1 make pathfinding faster *without changing the algorithm* — just by changing how we store the map.
+See [`docs/ALGORITHMS.md`](docs/ALGORITHMS.md) for full derivations, complexity tables, and parameter studies.
 
-**Topics:** Morton codes (Z-order curves) for 2D grids · spatial hashing · cache-line effects · bit-interleaved coordinates · neighbor lookup via bit manipulation
+---
 
-### 3. [`algorithms/03_wave_propagation.py`](algorithms/03_wave_propagation.py) — Waves as Pathfinders
-
-Instead of expanding one node at a time, propagate a wavefront. The first arrival at the goal IS the shortest path.
-
-**Topics:** breadth-first as a wave · weighted wave propagation (Eikonal equation) · fast marching method · Huygens' principle applied to grids · connections to repo 2's signal processing
-
-### 4. [`algorithms/04_conway_heuristics.py`](algorithms/04_conway_heuristics.py) — Encoding Distance in Digits
-
-Conway's Base-13 insight from repo 1 meets pathfinding: pack cost, heuristic, and direction into a single integer.
-
-**Topics:** Conway Base-13 for spatial encoding · integer-key priority queues · representation-as-heuristic · mixed-radix coordinate encoding · comparison with float-based A\*
-
-### 5. [`algorithms/05_quantum_inspired.py`](algorithms/05_quantum_inspired.py) — Interference Finds the Way
-
-The central innovation: six novel algorithms built from wave physics and quantum-inspired concepts.
-
-**Topics:** complex amplitude propagation · phase-encoded direction · constructive/destructive interference · the Wave Interference Pathfinder · Phased Wave Interferometry · Convergent Wave Search (electrical circuit model) · Surge (greedy-primed focused A\* with cost ceiling) · Quantum Corridor Collapse (wavefunction collapse via multi-resolution corridors) · Entangled Frontier Amplification (bidirectional A\* with spatial entanglement register + Grover amplification)
-
-### 6. [`algorithms/06_the_full_route.py`](algorithms/06_the_full_route.py) — The Capstone
-
-Chains every technique into one pipeline and races them head-to-head on the same maps.
-
-**Topics:** algorithm composition · Morton-indexed wave propagation with Conway-encoded priorities · ablation study (contribution of each trick) · scaling analysis · full validation (100 random instances, 100% optimal)
-
-### Reference
-
-[`docs/ALGORITHMS.md`](docs/ALGORITHMS.md) — Visual algorithm descriptions with complexity tables.
-[`docs/METHODOLOGY.md`](docs/METHODOLOGY.md) — How we benchmark, validate correctness, and measure statistical significance.
-[`haversine.txt`](haversine.txt) — The great-circle distance formula that bridges grid theory to real roads.
-
-Pre-generated output is in the [`algorithms/output/`](algorithms/output/) folder if you just want to read the results.
-
-## The Application
-
-The `extension/` folder is not just a demo — it is the **application layer** of this repo. The scripts teach how each algorithm works on grids. The Application adapts them to work on real road geometry:
+## The Three Layers
 
 ```
-Scripts (theory)           →    Application (practice)
-─────────────────────────       ─────────────────────────────
-Grid with walls            →    OSM road network (Overpass API)
-(x, y) coordinates         →    lat/lng + haversine distances
-Manhattan heuristic        →    Haversine (great-circle) heuristic
-Grid neighbors (4-dir)     →    Road segment adjacency
-Unit/weighted costs        →    Real distances in meters
-─                          →    One-way street handling
-─                          →    Snap-to-nearest-road
-─                          →    IndexedDB caching
+┌───────────────────────────────────────────────────────────────────┐
+│  LAYER 1 — Theory (Python)                                        │
+│  algorithms/01..06_*.py — read-and-run scripts, stdlib only       │
+│  Each one builds on the previous; the last is a 100-trial suite   │
+├───────────────────────────────────────────────────────────────────┤
+│  LAYER 2 — Application (Browser)                                  │
+│  extension/popup/popup.html — Leaflet + Overpass API + IndexedDB  │
+│  Drop two pins on real roads, run any algorithm, compare results  │
+├───────────────────────────────────────────────────────────────────┤
+│  LAYER 3 — Verification (Browser)                                 │
+│  extension/test.html — correctness · properties · fuzz · bench    │
+│  Synthetic grids + the live OSM graph from the running app        │
+└───────────────────────────────────────────────────────────────────┘
 ```
 
-The algorithms are structurally identical — same BFS, same Dijkstra, same A\*, same Wave Interference Pathfinder, same Surge — but operating on real intersections and road segments instead of grid cells.
+---
 
-**Eleven algorithms**, from classical to novel:
+## Layer 1 · The Scripts
 
-| Algorithm | Type | Optimal | Strategy |
-|-----------|------|---------|----------|
-| BFS | Classical | By hops | Expand in rings |
-| Dijkstra | Classical | Yes | Always expand cheapest |
-| A\* | Classical | Yes | Dijkstra + heuristic |
-| Bidirectional A\* | Classical | Yes | A\* from both ends |
-| Greedy Best-First | Classical | No | Follow heuristic only |
-| Convergent Wave ⚡ | Novel | Yes | Electrical circuit model — conductance guides A\* |
-| Surge ⚡⚡ | Novel | Yes | Greedy sprint → cost ceiling → focused weighted A\* |
-| Wave Interference ✨ | Novel | Yes | Complex wave interference guides A\* |
-| Phased Wave Interferometry 🌀 | Novel | Yes | Multi-phase interference with adaptive decay |
-| Quantum Corridor Collapse 🔬 | Novel | Heuristic | Wavefunction collapse — multi-resolution spatial corridors |
-| Entangled Frontier ⚛️ | Novel | Heuristic | Bidirectional A\* with spatial entanglement + Grover amplification |
+Self-contained Python, no dependencies. Each script teaches one new idea.
 
-To use:
-
-1. Open `extension/popup/popup.html` in any browser
-2. Pan & zoom to an area of interest
-3. Click **📡 Load Roads** to fetch road data from OpenStreetMap
-4. Click the map to set start (green) and goal (red) — snapped to nearest road
-5. Choose an algorithm and press **▶ Run**
-6. Watch explored roads light up in real time, then the final path draws bold
-7. Run more algorithms — each run gets a unique color and a toggle in the **📊 Runs** panel
-
-Animation speed is proportional to actual compute time — faster algorithms literally animate faster. The **Scale** slider controls the time multiplier.
-
-Keyboard: **Space** = run, **Escape** = clear, **L** = load roads.
-
-## Running the Scripts
-
-Python 3.10+ required. Standard library only — no pip install needed.
+| # | File | Topic |
+|---|---|---|
+| 01 | [`01_classical_foundations.py`](algorithms/01_classical_foundations.py) | BFS, Dijkstra, A\*, bidirectional, greedy — and why A\* is optimal |
+| 02 | [`02_spatial_indexing.py`](algorithms/02_spatial_indexing.py) | Morton codes, spatial hashing, cache-friendly grid layout |
+| 03 | [`03_wave_propagation.py`](algorithms/03_wave_propagation.py) | BFS as a wavefront; Eikonal equation; fast marching |
+| 04 | [`04_conway_heuristics.py`](algorithms/04_conway_heuristics.py) | Conway Base-13 → integer-packed priority keys → Dial's bucket queue |
+| 05 | [`05_quantum_inspired.py`](algorithms/05_quantum_inspired.py) | The six novel algorithms — wave interference, convergent wave, Surge, QCC, EFA |
+| 06 | [`06_the_full_route.py`](algorithms/06_the_full_route.py) | Composition + 100-trial validation suite (100 % match against A\*) |
 
 ```bash
-python3 algorithms/01_classical_foundations.py
-python3 algorithms/02_spatial_indexing.py
-python3 algorithms/03_wave_propagation.py
-python3 algorithms/04_conway_heuristics.py
-python3 algorithms/05_quantum_inspired.py
-python3 algorithms/06_the_full_route.py
+python3 algorithms/06_the_full_route.py     # the full validation
 ```
 
-Run script 06 for the full validation suite (100 random instances, all algorithms compared against A\* reference — 58 paths found, 0 failures, 100% match).
+Pre-generated runs sit in [`algorithms/output/`](algorithms/output/) if you'd rather just read them.
 
-Pre-generated output is in the [`algorithms/output/`](algorithms/output/) folder if you just want to read the results.
+---
 
-## The Connection Map
+## Layer 2 · The Application
 
-Every topic in this repo traces back to the same starting points:
+A single-page browser app that reimplements all 13 algorithms on **real OSM road geometry** — not a toy grid.
 
 ```
-Pathfinding Problem: "Find the shortest route from A to B"
-    │
-    ├── Classical algorithms
-    │     ├── BFS (unweighted)
-    │     ├── Dijkstra (weighted, optimal)
-    │     ├── A* (heuristic-guided, optimal)
-    │     ├── Bidirectional A* (meet in the middle)
-    │     └── Greedy best-first (fast, suboptimal)
-    │
-    ├── Spatial tricks  [← repo 1: bit tricks]
-    │     ├── Morton codes (cache-friendly grid layout)
-    │     ├── Spatial hashing (O(1) neighbor lookup)
-    │     └── Bit manipulation for coordinate encoding
-    │
-    ├── Wave propagation  [← repo 2: wave functions]
-    │     ├── Wavefront expansion (parallel BFS)
-    │     ├── Eikonal equation (weighted waves)
-    │     ├── Fast marching (continuous shortest path)
-    │     └── Huygens' principle on a grid
-    │
-    ├── Conway encoding  [← repo 1: Conway Base-13]
-    │     ├── Integer-packed priorities (no float comparison)
-    │     ├── Mixed-radix coordinate hashing
-    │     └── Representation-as-heuristic
-    │
-    ├── Quantum-inspired interference  [← repo 2: quantum waves]
-    │     ├── Complex amplitude propagation
-    │     ├── Phase-encoded direction vectors
-    │     ├── Constructive interference = path found
-    │     └── Grover-inspired amplitude amplification
-    │
-    ├── Novel algorithms (all of the above, combined)
-    │     ├── Wave Interference Pathfinder (interference-guided A*)
-    │     ├── Phased Wave Interferometry (multi-phase interference)
-    │     ├── Convergent Wave (conductance + potential field + A*)
-    │     └── Surge (greedy sprint → ceiling → focused weighted A*)
-    │
-    └── The Application (real roads)
-          ├── OpenStreetMap road network (Overpass API)
-          ├── Haversine great-circle distances
-          ├── One-way street handling
-          ├── WYSIWYG time-proportional animation
-          └── All 9 algorithms on real intersections
+Scripts (theory)              →    Application (practice)
+─────────────────────────          ─────────────────────────────
+Grid with walls               →    OSM road network (Overpass API)
+(x, y) coordinates            →    Latitude / longitude
+Manhattan heuristic           →    Haversine great-circle distance
+Grid neighbours (4-/8-dir)    →    Road segment adjacency
+Unit / weighted costs         →    Real distances in meters
+—                             →    One-way street handling
+—                             →    Snap-to-nearest-road
+—                             →    IndexedDB tile caching
 ```
 
-## The Trilogy
+### Features
 
-| Repo | Domain | Core Insight | Demo |
-|------|--------|-------------|------|
-| [From FISR to Conway](https://github.com/c0re-i5/exploring-from-fisr-to-conway-and-beyond) | Discrete bits | Representation has structure | Terminal output |
-| [Bit Tricks & Wave Functions](https://github.com/c0re-i5/bit-tricks-and-wave-functions) | Continuous waves | Signals are sums of waves | Terminal + Jupyter |
-| **This repo** | **Applied space** | **Waves find paths by interference** | **Terminal + live browser app** |
+- **Drop two pins** on the map; the renderer snaps each to the nearest road node.
+- **Run All** — fires every algorithm in sequence, each gets a unique colour on the map and a row in the comparison table.
+- **Sortable comparison table** — distance, Δ vs optimum, nodes explored, wall time, status glyph (✓ optimal · ≈ heuristic · ✗ failed validation).
+- **Identical-path detection** — groups runs that produce byte-identical routes.
+- **Verify** — silently runs Dijkstra in the background and tags each row as optimal or not.
+- **Cancel / Abort** — kill an in-progress run or batch.
+- **WYSIWYG animation** — playback time is proportional to actual compute time, so faster algorithms literally animate faster (slider controls the multiplier).
+- **Toggle layers** — eye icon per run to hide/show that algorithm's exploration + path on the map.
+
+### Quickstart
+
+```bash
+# Any static-file server works. From the repo root:
+python3 -m http.server 8000 --directory extension
+# then open http://localhost:8000/popup/popup.html
+```
+
+(Opening `extension/popup/popup.html` directly via `file://` works too, but the Overpass `fetch` is happier under `http://`.)
+
+Keyboard shortcuts: **Space** = Run · **A** = Run All · **V** = Verify · **L** = Load Roads · **Esc** = Cancel / Clear.
+
+See [`docs/APPLICATION.md`](docs/APPLICATION.md) for architecture details (graph interface, renderer, run lifecycle).
+
+---
+
+## Layer 3 · The Test Harness
+
+[`extension/test.html`](extension/test.html) — opened from the **🧪 Tests** link in the app toolbar.
+
+Four independent sections, each runnable on demand:
+
+| Section | What it checks |
+|---|---|
+| **1. Synthetic grid suite** | Builds a configurable wall-grid; runs every algorithm; asserts distance-optimal algos match Dijkstra exactly, heuristic ones stay within 1.5×. |
+| **2. Property tests** | For every algorithm: `validatePath().ok` · determinism (same input twice → byte-identical result) · `start == goal` returns the trivial path. |
+| **3. Real-network fuzzer** | Pulls the live graph from the open app via `window.opener`, picks N random connected pairs, reports per-algorithm `threw / invalid / suboptimal / max overshoot`. |
+| **4. Benchmark** | N random connected pairs, median + p95 wall time, ranked leaderboard. Works on either synthetic or real graphs. |
+
+The shared validation utility — `validatePath(graph, result, start, goal)` — re-derives cost from edge weights, checks endpoints, checks edge connectivity, and is used by both the **Verify** button and the test page.
+
+See [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md) for the full validation strategy.
+
+---
+
+## Repository Layout
+
+```
+algorithms/                 # Python — the theory
+  01..06_*.py
+  output/                   # Pre-generated transcripts
+extension/                  # JavaScript — the application
+  popup/popup.html          # Main UI
+  test.html                 # Test harness
+  src/algorithms/           # All 13 algorithms (JS port)
+  src/data/road-graph.js    # Overpass + IndexedDB
+  src/visualization/        # Leaflet renderer
+  src/map/app.js            # App glue, comparison table, run lifecycle
+  styles/app.css
+docs/
+  ALGORITHMS.md             # Per-algorithm derivations + complexity
+  METHODOLOGY.md            # How we validate
+  APPLICATION.md            # Browser app + test harness architecture
+haversine.txt               # The great-circle formula
+shared/grid.py              # Shared grid utilities for the Python scripts
+```
+
+---
+
+## Why this exists
+
+Most pathfinding writeups stop at A\*. This repo is interested in the question *behind* the question: **if BFS is a wavefront, what else are these algorithms?** The answer is: *resistor networks, interference patterns, quantum corridors, entangled frontiers* — and once those models are written down precisely, they produce algorithms that are not just intuitively appealing but provably correct, and competitive on real road networks.
+
+The Python scripts make the construction legible. The browser app makes the result tangible. The test harness makes both honest.
+
+---
 
 ## License
 
