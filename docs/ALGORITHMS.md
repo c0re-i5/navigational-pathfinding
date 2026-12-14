@@ -1,6 +1,8 @@
 # Algorithms Reference
 
-> Technical details for every algorithm in this repo.
+> **Withdrawn as a description of this repository.** The v1 notes below claim that Wave Interference, Phased Wave Interferometry, Convergent Wave, Quantum Corridor Collapse, and Entangled Frontier were implemented and optimal. They were not. Convergent Wave never built a resistor network. The wave, corridor, and “Grover” searches were heuristics wrapped in physics language, and several bidirectional searches walked one-way streets backward. v2 does not include them. The current algorithms, and which of them are optimal, are in the root [README](../README.md).
+
+> Technical details for the retired v1 writeup.
 
 ---
 

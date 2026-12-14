@@ -1,6 +1,8 @@
 # Methodology
 
-> How we built, tested, and validated every algorithm in this repo.
+> **Retired v1 notes.** They treat Wave Interference, Phased Wave, Convergent Wave, Quantum Corridor Collapse, and Entangled Frontier as validated optimal or bounded algorithms. That validation does not hold. v2’s checks are `web/test/harness.test.ts`: every optimal algorithm must match Dijkstra on directed graphs, including one-way streets.
+
+> How the v1 scripts were checked.
 
 ## Core Principle
 

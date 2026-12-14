@@ -1,200 +1,86 @@
-# Navigational Pathfinding
+# Pathfinder
 
-> *"A wave carries amplitude and phase. When two waves meet, they interfere.
-> The shortest path is where they agree."*
->
-> ```
-> ψ(x) = A · e^(iφ)
-> ```
+A static page for point-to-point search on real directed road networks. Search any city, load the streets in view from OpenStreetMap, drop a start and a goal, and watch several algorithms race. No backend, no API key, no paid service.
 
-**Thirteen pathfinding algorithms — classical to quantum-inspired — implemented from scratch in Python, ported to JavaScript, and validated end-to-end on real OpenStreetMap road networks.**
+The previous browser app lives in `extension/` and is kept for history. It is not the app described below.
 
-A study in turning *physical* intuition (wave propagation, interference, electrical conductance, quantum entanglement) into *computational* tools — and proving the results hold up against Dijkstra on real maps, not toy grids.
-
-This is the third entry in a trilogy:
-
-| | Repo | Insight |
-|---|---|---|
-| 1 | [From FISR to Conway and Beyond](https://github.com/c0re-i5/exploring-from-fisr-to-conway-and-beyond) | *Representation has structure. Structure is a tool.* |
-| 2 | [Bit Tricks and Wave Functions](https://github.com/c0re-i5/bit-tricks-and-wave-functions) | *Every signal is a sum of waves.* |
-| 3 | **this** | **Propagate waves through space. Let interference find the path.** |
-
----
-
-## At a glance
-
-| | |
-|---|---|
-| **Algorithms** | 13 — 5 classical, 8 novel |
-| **Optimal-by-distance** | 9 (proved via Dijkstra cross-check) |
-| **Heuristic / approximate** | 4 (bounded suboptimality measured) |
-| **Reference suite** | 100 random 80×80 grids · 100 % match against A\* reference |
-| **Stack** | Python 3.10+ (stdlib only) · vanilla JS · Leaflet · OpenStreetMap |
-| **Live app** | Click two points on a real map, watch any algorithm find the route |
-| **Test harness** | Synthetic correctness + property tests + real-graph fuzzer + benchmark |
-
----
-
-## The Algorithms
-
-| Algorithm | Family | Optimality | One-liner |
-|---|---|---|---|
-| BFS | Classical | Hops | Expand in rings — shortest by edge count |
-| Dijkstra | Classical | Distance | The ground truth — always expand cheapest |
-| A\* | Classical | Distance | Dijkstra + admissible heuristic |
-| Bidirectional A\* | Classical | Distance | A\* from both ends, meet in the middle |
-| Greedy Best-First | Classical | None | Heuristic only — fast, suboptimal |
-| Convergent Wave ⚡ | Novel | Distance | Treats roads as a resistor network; conductance guides A\* |
-| Surge ⚡⚡ | Novel | Distance | Greedy sprint → cost ceiling → focused weighted A\* |
-| Surge Precise 🎯 | Novel | Distance | Pure A\* with ceiling pruning — provably optimal |
-| Surge Sprint 💨 | Novel | Heuristic | One-pass weighted A\* — fewest expansions of any algorithm |
-| Wave Interference ✨ | Novel | Distance | Complex waves from start & goal; interference field boosts A\* |
-| Phased Wave Interferometry 🌀 | Novel | Distance | Multi-phase interference — robust against single-phase artifacts |
-| Quantum Corridor Collapse 🔬 | Novel | Heuristic | Wavefunction collapse via multi-resolution spatial corridors |
-| Entangled Frontier ⚛️ | Novel | Heuristic | Bidirectional A\* with a shared entanglement register + Grover-style amplification |
-
-The novel algorithms aren't analogies — they're *constructions*. Every quantum/physics term in this repo corresponds to a concrete data structure or scoring rule, and every "optimal" claim is verified by running Dijkstra side-by-side.
-
-See [`docs/ALGORITHMS.md`](docs/ALGORITHMS.md) for full derivations, complexity tables, and parameter studies.
-
----
-
-## The Three Layers
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│  LAYER 1 — Theory (Python)                                        │
-│  algorithms/01..06_*.py — read-and-run scripts, stdlib only       │
-│  Each one builds on the previous; the last is a 100-trial suite   │
-├───────────────────────────────────────────────────────────────────┤
-│  LAYER 2 — Application (Browser)                                  │
-│  extension/popup/popup.html — Leaflet + Overpass API + IndexedDB  │
-│  Drop two pins on real roads, run any algorithm, compare results  │
-├───────────────────────────────────────────────────────────────────┤
-│  LAYER 3 — Verification (Browser)                                 │
-│  extension/test.html — correctness · properties · fuzz · bench    │
-│  Synthetic grids + the live OSM graph from the running app        │
-└───────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Layer 1 · The Scripts
-
-Self-contained Python, no dependencies. Each script teaches one new idea.
-
-| # | File | Topic |
-|---|---|---|
-| 01 | [`01_classical_foundations.py`](algorithms/01_classical_foundations.py) | BFS, Dijkstra, A\*, bidirectional, greedy — and why A\* is optimal |
-| 02 | [`02_spatial_indexing.py`](algorithms/02_spatial_indexing.py) | Morton codes, spatial hashing, cache-friendly grid layout |
-| 03 | [`03_wave_propagation.py`](algorithms/03_wave_propagation.py) | BFS as a wavefront; Eikonal equation; fast marching |
-| 04 | [`04_conway_heuristics.py`](algorithms/04_conway_heuristics.py) | Conway Base-13 → integer-packed priority keys → Dial's bucket queue |
-| 05 | [`05_quantum_inspired.py`](algorithms/05_quantum_inspired.py) | The six novel algorithms — wave interference, convergent wave, Surge, QCC, EFA |
-| 06 | [`06_the_full_route.py`](algorithms/06_the_full_route.py) | Composition + 100-trial validation suite (100 % match against A\*) |
+## Run it
 
 ```bash
-python3 algorithms/06_the_full_route.py     # the full validation
+cd web
+npm install
+npm test
+npm run dev
 ```
 
-Pre-generated runs sit in [`algorithms/output/`](algorithms/output/) if you'd rather just read them.
+Open `http://localhost:5173`. `npm run bench` prints the expansion and timing table. `npm run build` typechecks and writes a static bundle to `web/dist/`.
 
----
+## What you can do
 
-## Layer 2 · The Application
+- Search a city (Nominatim) or use Chicago, Rome, or Thunder Bay. A search loads a window around the result, not the entire municipal boundary.
+- **Load view** fetches the roads currently on screen, if the long side is at most 3.2 km.
+- Click once for the start and again for the goal. The click snaps to the nearest loaded intersection within 80 m.
+- Pick algorithms and press **Race**. The search runs in a Web Worker. The map plays the expansions back on one canvas.
+- Pause, step, and the speed slider control playback only. The table is the measured run, not the animation.
+- **Close roads** drops a segment out of the graph and reruns the race. Closed segments are not driven in either direction.
 
-A single-page browser app that reimplements all 13 algorithms on **real OSM road geometry** — not a toy grid.
+Loaded areas are cached in IndexedDB. If a mirror fails, the loader tries the next one and shows the error.
 
-```
-Scripts (theory)              →    Application (practice)
-─────────────────────────          ─────────────────────────────
-Grid with walls               →    OSM road network (Overpass API)
-(x, y) coordinates            →    Latitude / longitude
-Manhattan heuristic           →    Haversine great-circle distance
-Grid neighbours (4-/8-dir)    →    Road segment adjacency
-Unit / weighted costs         →    Real distances in meters
-—                             →    One-way street handling
-—                             →    Snap-to-nearest-road
-—                             →    IndexedDB tile caching
-```
+## Algorithms
 
-### Features
+Edge weights are haversine lengths in meters. On that weighting the straight-line distance is a consistent heuristic: `h(u) <= w(u, v) + h(v)`. Searches that need it use that fact and do not reopen settled nodes. Weighted A* and greedy best-first are not consistent; they are labeled not optimal instead of being patched into looking exact.
 
-- **Drop two pins** on the map; the renderer snaps each to the nearest road node.
-- **Run All** — fires every algorithm in sequence, each gets a unique colour on the map and a row in the comparison table.
-- **Sortable comparison table** — distance, Δ vs optimum, nodes explored, wall time, status glyph (✓ optimal · ≈ heuristic · ✗ failed validation).
-- **Identical-path detection** — groups runs that produce byte-identical routes.
-- **Verify** — silently runs Dijkstra in the background and tags each row as optimal or not.
-- **Cancel / Abort** — kill an in-progress run or batch.
-- **WYSIWYG animation** — playback time is proportional to actual compute time, so faster algorithms literally animate faster (slider controls the multiplier).
-- **Toggle layers** — eye icon per run to hide/show that algorithm's exploration + path on the map.
+Backward searches walk the reversed graph. A one-way street is not legal in the other direction.
 
-### Quickstart
+| Algorithm | Optimal | What it actually does |
+|---|---|---|
+| Dijkstra | Yes | Reference. Settle by distance traveled. |
+| A* | Yes | Same, ordered by `g + h`. |
+| Weighted A* | No | Priority `g + 1.5 h`. The first time the goal is settled can be early. |
+| Greedy best-first | No | Priority is `h` only. |
+| Bidirectional Dijkstra | Yes | Forward on outgoing edges, backward on incoming edges. Stop when the sum of the two frontier distances is at least the best meeting path. |
+| Bidirectional A* | Yes | The same search on reduced costs `w(u,v) - π(u) + π(v)` with `π(v) = (h(v, goal) - h(v, start)) / 2` (Goldberg and Harrelson). |
+| ALT | Yes | A* with four farthest landmarks. The heuristic is the best triangle lower bound from distances to and from those landmarks. Landmark construction is once per load (and once per set of closures). |
+| Bounded A* | Yes | A forward greedy search builds a feasible ceiling. A* then ignores any node that cannot beat it. If the pruned search finds nothing better, the greedy route is kept, and it is a real directed path. |
+| Corridor A* | No | A* inside a band around that greedy route. The band can cut off the shortest path. |
+| Chain Bi-A* | Yes | Experimental. Degree-2 chains are contracted, then bidirectional A* runs on the junctions and the path is unpacked. See `docs/NOVEL_IDEAS.md`. |
 
-```bash
-# Any static-file server works. From the repo root:
-python3 -m http.server 8000 --directory extension
-# then open http://localhost:8000/popup/popup.html
-```
+Every finished route is checked against Dijkstra: the path has to be a walk on forward edges, and the table shows the percent gap to the optimal length. `web/test/harness.test.ts` runs the same check on a directed grid and on saved extracts of Chicago, Rome, and Thunder Bay, all of which contain one-way streets.
 
-(Opening `extension/popup/popup.html` directly via `file://` works too, but the Overpass `fetch` is happier under `http://`.)
+## Benchmark
 
-Keyboard shortcuts: **Space** = Run · **A** = Run All · **V** = Verify · **L** = Load Roads · **Esc** = Cancel / Clear.
+One seeded run of `npm run bench`, 24 reachable pairs per graph. Wall-clock figures under a millisecond move around between runs; expansion counts do not. Chain Bi-A* times include rebuilding the contracted graph on every query. ALT’s query column does not include landmark construction; that cost is the preprocess line under each graph.
 
-See [`docs/APPLICATION.md`](docs/APPLICATION.md) for architecture details (graph interface, renderer, run lifecycle).
+Chain Bi-A* is exact on every pair below (mean gap 0). It expands fewer nodes than A* and bidirectional A* on the road graphs, and it is slower, because contraction costs more than the smaller search saves at this size. On a plain grid, where there is nothing to contract, it matches bidirectional A* on expansions and loses on time.
 
----
+| Graph | A* expanded / ms | Bi-A* expanded / ms | Chain Bi-A* expanded / ms |
+|---|---:|---:|---:|
+| Directed grid 14×14 (196 nodes) | 30 / 0.029 | 32 / 0.075 | 32 / 0.880 |
+| Chain grid, 6 shape points (736 nodes) | 109 / 0.035 | 115 / 0.172 | 12 / 0.588 |
+| Chicago extract (752 nodes, mostly one-way) | 94 / 0.027 | 156 / 0.111 | 26 / 0.720 |
+| Rome extract (885 nodes) | 150 / 0.034 | 205 / 0.107 | 29 / 0.760 |
+| Thunder Bay extract (998 nodes, mostly two-way) | 112 / 0.052 | 110 / 0.212 | 20 / 1.115 |
 
-## Layer 3 · The Test Harness
+Greedy is often exact on these pairs and sometimes not. Mean gap versus Dijkstra: 0.76% on the grid, 5.66% Chicago, 2.43% Rome, 2.92% Thunder Bay. Bounded A* stays exact, and on these graphs it expands more nodes than plain A* because the greedy sprint is counted and the ceiling does not remove enough of the search to pay for it. The full table is in `docs/NOVEL_IDEAS.md`.
 
-[`extension/test.html`](extension/test.html) — opened from the **🧪 Tests** link in the app toolbar.
+## Data and attribution
 
-Four independent sections, each runnable on demand:
+Road geometry and tags are from OpenStreetMap, © OpenStreetMap contributors, [ODbL](https://opendatacommons.org/licenses/odbl/). The app requests a drivable subset (motorway down through residential and living street, including links) through public Overpass instances, in this order: the [Dresel](https://ovp.dresel.systems/) continent extract for the window, VK Maps (`maps.mail.ru` and `maps.vk.com`), [private.coffee](https://overpass.private.coffee/), the older kumi host, and the FOSSGIS instance last. Those servers are best-effort. FOSSGIS in particular asks apps not to use it as a general road API; it is only a last resort. Queries are limited to a 3.2 km window and a 25 s / 16 MB Overpass cap.
 
-| Section | What it checks |
-|---|---|
-| **1. Synthetic grid suite** | Builds a configurable wall-grid; runs every algorithm; asserts distance-optimal algos match Dijkstra exactly, heuristic ones stay within 1.5×. |
-| **2. Property tests** | For every algorithm: `validatePath().ok` · determinism (same input twice → byte-identical result) · `start == goal` returns the trivial path. |
-| **3. Real-network fuzzer** | Pulls the live graph from the open app via `window.opener`, picks N random connected pairs, reports per-algorithm `threw / invalid / suboptimal / max overshoot`. |
-| **4. Benchmark** | N random connected pairs, median + p95 wall time, ranked leaderboard. Works on either synthetic or real graphs. |
+The basemap is the [OpenFreeMap](https://openfreemap.org/) dark vector style, drawn with [MapLibre GL](https://maplibre.org/). Place search uses the public [Nominatim](https://nominatim.openstreetmap.org/) service: one request at a time, no per-keystroke traffic, results cached in the tab. Their [usage policy](https://operations.osmfoundation.org/policies/nominatim/) applies.
 
-The shared validation utility — `validatePath(graph, result, start, goal)` — re-derives cost from edge weights, checks endpoints, checks edge connectivity, and is used by both the **Verify** button and the test page.
+## What v1 claimed, and what was dropped
 
-See [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md) for the full validation strategy.
+`extension/`, `algorithms/`, and `docs/ALGORITHMS.md` are the previous project. These were removed from v2 and should not be read as working algorithms:
 
----
+- Wave Interference
+- Phased / multi-frequency wave search
+- Convergent Wave, described as a resistor network the code never built
+- Quantum Corridor Collapse
+- Entangled Frontier / “Grover”
 
-## Repository Layout
-
-```
-algorithms/                 # Python — the theory
-  01..06_*.py
-  output/                   # Pre-generated transcripts
-extension/                  # JavaScript — the application
-  popup/popup.html          # Main UI
-  test.html                 # Test harness
-  src/algorithms/           # All 13 algorithms (JS port)
-  src/data/road-graph.js    # Overpass + IndexedDB
-  src/visualization/        # Leaflet renderer
-  src/map/app.js            # App glue, comparison table, run lifecycle
-  styles/app.css
-docs/
-  ALGORITHMS.md             # Per-algorithm derivations + complexity
-  METHODOLOGY.md            # How we validate
-  APPLICATION.md            # Browser app + test harness architecture
-haversine.txt               # The great-circle formula
-shared/grid.py              # Shared grid utilities for the Python scripts
-```
-
----
-
-## Why this exists
-
-Most pathfinding writeups stop at A\*. This repo is interested in the question *behind* the question: **if BFS is a wavefront, what else are these algorithms?** The answer is: *resistor networks, interference patterns, quantum corridors, entangled frontiers* — and once those models are written down precisely, they produce algorithms that are not just intuitively appealing but provably correct, and competitive on real road networks.
-
-The Python scripts make the construction legible. The browser app makes the result tangible. The test harness makes both honest.
-
----
+Bounded A* is the old greedy-sprint-plus-ceiling idea (the part of “Surge” that can be exact), under a plain name. Corridor A* is the band restriction, labeled not optimal. The v1 JavaScript also ran the backward leg of bidirectional search on outgoing edges, and the weighted sprint did not reopen closed nodes. Those bugs are not carried over. There is no fallback from a failed directed search to an undirected path.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) © 2026 c0re-i5.

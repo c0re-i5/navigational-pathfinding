@@ -1,8 +1,8 @@
 # The Application — Architecture
 
-> The browser layer of this repo: a single-page app that runs all 13
-> pathfinding algorithms on real OpenStreetMap road networks, plus a
-> standalone test harness that validates them.
+> **Retired v1 app.** The live interface is `web/`. This document describes the old extension, including algorithm names that v2 dropped because the claims did not hold. See the root [README](../README.md).
+
+> The browser layer of the old repo: a single-page app that ran the v1 algorithm list on OpenStreetMap roads, plus a test page.
 
 This document covers *how* the application is wired together. For the
 algorithms themselves see [`ALGORITHMS.md`](ALGORITHMS.md); for the
