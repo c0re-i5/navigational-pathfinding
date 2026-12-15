@@ -47,6 +47,8 @@ let closureMode = false;
 let place: "start" | "goal" = "start";
 let results: SearchResult[] = [];
 let shown = 0;
+/** Dijkstra cost for the current run; always computed so Δ% works even when Dijkstra is hidden. */
+let refCost: number | null = null;
 let playing = false;
 let playNoted = false;
 let worker: Worker | null = null;
@@ -154,7 +156,6 @@ function renderAlgos(): void {
     const box = document.createElement("input");
     box.type = "checkbox";
     box.checked = selected.has(algo.id);
-    box.disabled = algo.id === "dijkstra";
     box.addEventListener("change", () => {
       if (box.checked) selected.add(algo.id);
       else selected.delete(algo.id);
@@ -198,12 +199,11 @@ function renderPresets(): void {
 function renderTable(): void {
   const meta = document.querySelector<HTMLElement>("#result-meta");
   if (meta) meta.textContent = `${placeName || "No place"} · S ${pinPair(startNode)} · G ${pinPair(goalNode)}`;
-  const ref = results.find((r) => r.id === "dijkstra" && r.found);
   rowsEl.replaceChildren();
   for (const result of results) {
     const spec = ALGORITHMS.find((a) => a.id === result.id)!;
     const tr = document.createElement("tr");
-    const delta = ref && result.found && ref.cost > 0 ? ((result.cost - ref.cost) / ref.cost) * 100 : null;
+    const delta = refCost !== null && result.found && refCost > 0 ? ((result.cost - refCost) / refCost) * 100 : null;
     const valid = result.found ? "yes" : "no";
     const deltaText = !result.found ? "—" : delta === null ? "—" : delta < 0.05 && delta > -0.05 ? "0" : delta.toFixed(1);
     const ms = result.preprocessMs > 0 ? `${result.timeMs.toFixed(1)}+${result.preprocessMs.toFixed(0)}` : result.timeMs.toFixed(1);
@@ -365,7 +365,7 @@ function commitHash(): void {
   }
   if (graph && startNode !== null) params.set("s", `${graph.lat[startNode].toFixed(5)},${graph.lng[startNode].toFixed(5)}`);
   if (graph && goalNode !== null) params.set("g", `${graph.lat[goalNode].toFixed(5)},${graph.lng[goalNode].toFixed(5)}`);
-  const algos = ALGORITHMS.filter((algo) => algo.id !== "dijkstra" && selected.has(algo.id)).map((algo) => algo.id);
+  const algos = ALGORITHMS.filter((algo) => selected.has(algo.id)).map((algo) => algo.id);
   params.set("a", algos.join(","));
   const next = `#${params.toString()}`;
   if (location.hash !== next) history.replaceState(null, "", next);
@@ -442,7 +442,6 @@ async function restoreHash(): Promise<void> {
   if (Number.isFinite(lat) && Number.isFinite(lng)) map.jumpTo({ center: [lng, lat], zoom: Number.isFinite(zoom) ? zoom : 12 });
   if (params.has("a")) {
     selected.clear();
-    selected.add("dijkstra");
     for (const id of (params.get("a") || "").split(",")) {
       if (ALGORITHMS.some((algo) => algo.id === id)) selected.add(id as AlgoId);
     }
@@ -496,7 +495,8 @@ async function race(): Promise<void> {
     say("Start and goal are the same intersection.");
     return;
   }
-  const algos = ALGORITHMS.map((a) => a.id).filter((id) => selected.has(id));
+  // Dijkstra always runs as the hidden reference for Δ%; it is only drawn and listed when checked.
+  const algos = ALGORITHMS.map((a) => a.id).filter((id) => id === "dijkstra" || selected.has(id));
   say("Searching…");
   playing = false;
   const token = ++runToken;
@@ -511,7 +511,10 @@ async function race(): Promise<void> {
       blockKey: blockKey(),
     });
     if (token !== runToken || reply.type === "cancelled") return;
-    results = reply.results ?? [];
+    const all = reply.results ?? [];
+    const ref = all.find((r) => r.id === "dijkstra" && r.found);
+    refCost = ref ? ref.cost : null;
+    results = all.filter((r) => selected.has(r.id));
     shown = 0;
     playing = true;
     playNoted = false;
