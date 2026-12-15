@@ -8,26 +8,28 @@
   </head>
   <body>
     <header>
-      <div class="brand">
-        <p class="kicker">Directed road search</p>
-        <h1>Pathfinder</h1>
-      </div>
+      <h1>Pathfinder</h1>
       <form id="search-form">
         <input id="city" name="city" autocomplete="off" placeholder="Search any city" aria-label="City" />
         <button type="submit">Search</button>
       </form>
       <div class="presets" id="presets"></div>
+      <button type="button" id="panel-toggle" aria-pressed="false">Hide</button>
     </header>
     <div id="hits" hidden></div>
     <div id="workspace">
       <div id="stage">
         <div id="map"></div>
         <canvas id="overlay"></canvas>
+        <div id="hud">
+          <p id="place-name">No place loaded</p>
+        </div>
       </div>
       <aside id="panel">
         <section>
           <h2>Roads</h2>
           <p id="graph-stat" class="stat">No network loaded</p>
+          <div id="recent" class="recent" hidden></div>
           <div class="row">
             <button type="button" id="load-view">Load view</button>
             <button type="button" id="load-more">Load more</button>
@@ -45,15 +47,27 @@
             <button type="button" id="pause">Pause</button>
             <button type="button" id="step">Step</button>
           </div>
+          <div class="row">
+            <button type="button" id="new-run">New run</button>
+            <button type="button" id="clear-results">Clear results</button>
+          </div>
+          <label class="keep" for="keep-closures"><input id="keep-closures" type="checkbox" /> Keep closures</label>
           <label class="speed">
             <span>Speed</span>
             <input id="speed" type="range" min="1" max="400" value="8" />
             <span id="speed-read" class="num">8</span>
           </label>
-          <p class="hint">Click the map for start, then goal. Load more grows the area by the view, or by one ring if the view is already loaded. Space pauses. Dijkstra is the reference for Δ%.</p>
+          <label class="speed">
+            <span>Highlights</span>
+            <input id="fade" type="range" min="0" max="100" value="100" />
+            <span id="fade-read" class="num">100</span>
+          </label>
+          <p id="run-hint" class="hint" hidden>Click the map to set the start. Esc starts a new run.</p>
+          <p class="hint">Load more grows the area by the view, or by one ring if the view is already loaded. Space pauses. Dijkstra is the reference for Δ%.</p>
         </section>
         <section class="grow">
           <h2>Results</h2>
+          <p id="result-meta" class="stat">No place</p>
           <div class="table-wrap">
             <table>
               <thead>

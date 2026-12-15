@@ -262,19 +262,32 @@ export interface GeocodeHit {
 
 let lastGeocode = 0;
 const geocodeCache = new Map<string, GeocodeHit[]>();
+const reverseCache = new Map<string, string>();
+
+/** "Chicago, Cook County, Illinois, United States" → "Chicago, United States". */
+export function shortPlace(label: string): string {
+  const parts = label.split(",").map((part) => part.trim()).filter(Boolean);
+  if (parts.length <= 1) return parts[0] ?? label;
+  return `${parts[0]}, ${parts[parts.length - 1]}`;
+}
+
+async function paceNominatim(): Promise<void> {
+  const wait = 1100 - (Date.now() - lastGeocode);
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  lastGeocode = Date.now();
+}
 
 /**
  * Nominatim usage policy: at most one request per second, and identify the
  * application. The browser sends the page Referer; we also wait out the second.
+ * Results are cached so a pan never issues another call.
  */
 export async function searchCity(query: string): Promise<GeocodeHit[]> {
   const q = query.trim();
   if (q.length < 2) return [];
   const hit = geocodeCache.get(q.toLowerCase());
   if (hit) return hit;
-  const wait = 1100 - (Date.now() - lastGeocode);
-  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  lastGeocode = Date.now();
+  await paceNominatim();
   const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=${encodeURIComponent(q)}`;
   const resp = await fetch(url, { headers: { Accept: "application/json" } });
   if (resp.status === 429) throw new Error("Nominatim asked us to slow down. Wait a moment and search again.");
@@ -292,4 +305,55 @@ export async function searchCity(query: string): Promise<GeocodeHit[]> {
     });
   geocodeCache.set(q.toLowerCase(), hits);
   return hits;
+}
+
+/**
+ * One reverse lookup for a loaded area's center. Cached by ~1 km so reopening
+ * the same city does not call Nominatim again.
+ */
+export async function reversePlace(lat: number, lng: number): Promise<string | null> {
+  const key = `${lat.toFixed(2)},${lng.toFixed(2)}`;
+  const remembered = reverseCache.get(key) ?? readReverseStore()[key];
+  if (remembered) {
+    reverseCache.set(key, remembered);
+    return remembered;
+  }
+  await paceNominatim();
+  const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=10`;
+  const resp = await fetch(url, { headers: { Accept: "application/json" } });
+  if (!resp.ok) return null;
+  const data = (await resp.json()) as {
+    display_name?: string;
+    name?: string;
+    address?: Record<string, string>;
+  };
+  const locality =
+    data.address?.city ||
+    data.address?.town ||
+    data.address?.village ||
+    data.address?.municipality ||
+    data.name;
+  const country = data.address?.country;
+  const name = locality && country ? `${locality}, ${country}` : data.display_name ? shortPlace(data.display_name) : null;
+  if (!name) return null;
+  reverseCache.set(key, name);
+  const store = readReverseStore();
+  const keys = Object.keys(store);
+  if (keys.length > 40) delete store[keys[0]];
+  store[key] = name;
+  try {
+    localStorage.setItem("pathfinder-geocode", JSON.stringify(store));
+  } catch {
+    /* private mode */
+  }
+  return name;
+}
+
+function readReverseStore(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem("pathfinder-geocode");
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
 }

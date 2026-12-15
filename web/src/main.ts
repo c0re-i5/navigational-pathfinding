@@ -2,17 +2,17 @@ import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./style.css";
 import { nearestSegment, snapToNode } from "./graph/build.ts";
-import { assertCoverage, fetchTiles, searchCity, type Bbox, type GeocodeHit } from "./graph/load.ts";
+import { assertCoverage, fetchTiles, reversePlace, searchCity, shortPlace, type Bbox, type GeocodeHit } from "./graph/load.ts";
 import { TILE_DEG, expandBox, tileKey, unionBox, type Coverage } from "./graph/tiles.ts";
 import type { CsrGraph } from "./graph/types.ts";
 import { Overlay } from "./overlay.ts";
 import { ALGORITHMS, type AlgoId, type SearchResult } from "./search/algorithms.ts";
 
 /** City boundaries from Nominatim. These are whole municipalities, not a downtown window. */
-const PRESETS: { name: string; box: Bbox }[] = [
-  { name: "Chicago", box: { south: 41.644531, west: -87.940088, north: 42.023053, east: -87.524124 } },
-  { name: "Rome", box: { south: 41.655642, west: 12.234442, north: 42.141029, east: 12.85576 } },
-  { name: "Lisbon", box: { south: 38.691399, west: -9.229836, north: 38.796758, east: -9.086333 } },
+const PRESETS: { name: string; place: string; box: Bbox }[] = [
+  { name: "Chicago", place: "Chicago, United States", box: { south: 41.644531, west: -87.940088, north: 42.023053, east: -87.524124 } },
+  { name: "Rome", place: "Rome, Italy", box: { south: 41.655642, west: 12.234442, north: 42.141029, east: 12.85576 } },
+  { name: "Lisbon", place: "Lisbon, Portugal", box: { south: 38.691399, west: -9.229836, north: 38.796758, east: -9.086333 } },
 ];
 
 const DEFAULT_ON = new Set<AlgoId>(["dijkstra", "astar", "bi-astar", "greedy", "chain"]);
@@ -54,6 +54,10 @@ let loading = false;
 let loadedBox: Bbox | null = null;
 let loadedTiles = new Set<string>();
 let junctions = 0;
+let placeName = "";
+let runToken = 0;
+let hashLock = false;
+let hashTimer = 0;
 const rpcWait = new Map<number, (msg: WorkerReply) => void>();
 let rpcSeq = 0;
 
@@ -72,6 +76,56 @@ const selected = new Set<AlgoId>(DEFAULT_ON);
 
 function say(text: string): void {
   statusEl.textContent = text;
+}
+
+function setPlace(name: string): void {
+  placeName = name;
+  const hud = document.querySelector<HTMLElement>("#place-name")!;
+  hud.textContent = name || "No place loaded";
+  document.title = name ? `${name} · Pathfinder` : "Pathfinder";
+  renderTable();
+  writeHash();
+}
+
+function pinPair(node: number | null): string {
+  if (!graph || node === null) return "—";
+  return `${graph.lat[node].toFixed(4)}, ${graph.lng[node].toFixed(4)}`;
+}
+
+function showRunHint(on: boolean): void {
+  document.querySelector<HTMLElement>("#run-hint")!.hidden = !on;
+}
+
+function cancelSearch(): void {
+  runToken++;
+  playing = false;
+  if (worker) worker.postMessage({ type: "cancel", id: ++rpcSeq });
+}
+
+function clearResults(): void {
+  cancelSearch();
+  playNoted = false;
+  results = [];
+  shown = 0;
+  pauseBtn.textContent = "Pause";
+  renderTable();
+  syncOverlay(true);
+}
+
+function newRun(): void {
+  const keep = document.querySelector<HTMLInputElement>("#keep-closures")!.checked;
+  clearResults();
+  startNode = null;
+  goalNode = null;
+  place = "start";
+  closureMode = false;
+  modeBtn.setAttribute("aria-pressed", "false");
+  modeBtn.textContent = "Close roads";
+  if (!keep && blocked && graph) blocked = new Uint8Array(graph.segCount);
+  syncOverlay(true);
+  writeHash();
+  showRunHint(true);
+  say(graph ? "New run. Click the map to set the start." : "New run. Load roads, then click the map to set the start.");
 }
 
 function fmtM(meters: number): string {
@@ -104,6 +158,7 @@ function renderAlgos(): void {
     box.addEventListener("change", () => {
       if (box.checked) selected.add(algo.id);
       else selected.delete(algo.id);
+      writeHash();
     });
     const swatch = document.createElement("span");
     swatch.className = "swatch";
@@ -134,13 +189,15 @@ function renderPresets(): void {
     button.type = "button";
     button.textContent = preset.name;
     button.addEventListener("click", () => {
-      void loadBox(preset.box, preset.name, false);
+      void loadBox(preset.box, preset.place, false);
     });
     host.append(button);
   }
 }
 
 function renderTable(): void {
+  const meta = document.querySelector<HTMLElement>("#result-meta");
+  if (meta) meta.textContent = `${placeName || "No place"} · S ${pinPair(startNode)} · G ${pinPair(goalNode)}`;
   const ref = results.find((r) => r.id === "dijkstra" && r.found);
   rowsEl.replaceChildren();
   for (const result of results) {
@@ -213,7 +270,7 @@ function rpc(msg: Record<string, unknown>): Promise<WorkerReply> {
   });
 }
 
-async function loadBox(box: Bbox, label: string, expand: boolean): Promise<void> {
+async function loadBox(box: Bbox, label: string, expand: boolean, opts?: { fit?: boolean }): Promise<void> {
   if (loading) {
     say("A load is already running.");
     return;
@@ -267,7 +324,7 @@ async function loadBox(box: Bbox, label: string, expand: boolean): Promise<void>
     say(
       `Loaded ${label} in ${secs} s (${added} new tiles, chain contraction ${(ready.chainMs ?? 0).toFixed(0)} ms).${failNote} Click a road for the start.`,
     );
-    if (!expand) {
+    if (!expand && opts?.fit !== false) {
       map.fitBounds(
         [
           [box.west, box.south],
@@ -276,12 +333,144 @@ async function loadBox(box: Bbox, label: string, expand: boolean): Promise<void>
         { padding: 36, duration: 700 },
       );
     }
+    void adoptPlace(label, loadedBox);
     syncOverlay(true);
+    writeHash();
   } catch (err) {
     say(err instanceof Error ? err.message : String(err));
   } finally {
     loading = false;
   }
+}
+
+function writeHash(): void {
+  if (hashLock) return;
+  window.clearTimeout(hashTimer);
+  hashTimer = window.setTimeout(commitHash, 180);
+}
+
+function commitHash(): void {
+  if (hashLock) return;
+  const center = map.getCenter();
+  const params = new URLSearchParams();
+  params.set("lat", center.lat.toFixed(5));
+  params.set("lng", center.lng.toFixed(5));
+  params.set("z", map.getZoom().toFixed(2));
+  if (placeName) params.set("place", placeName);
+  if (loadedBox) {
+    params.set(
+      "box",
+      [loadedBox.south, loadedBox.west, loadedBox.north, loadedBox.east].map((n) => n.toFixed(5)).join(","),
+    );
+  }
+  if (graph && startNode !== null) params.set("s", `${graph.lat[startNode].toFixed(5)},${graph.lng[startNode].toFixed(5)}`);
+  if (graph && goalNode !== null) params.set("g", `${graph.lat[goalNode].toFixed(5)},${graph.lng[goalNode].toFixed(5)}`);
+  const algos = ALGORITHMS.filter((algo) => algo.id !== "dijkstra" && selected.has(algo.id)).map((algo) => algo.id);
+  params.set("a", algos.join(","));
+  const next = `#${params.toString()}`;
+  if (location.hash !== next) history.replaceState(null, "", next);
+}
+
+async function adoptPlace(label: string, box: Bbox): Promise<void> {
+  const generic = label === "Current view" || label === "Around here" || label === "Saved view" || !label;
+  let name = label;
+  if (generic) {
+    try {
+      const found = await reversePlace((box.south + box.north) / 2, (box.west + box.east) / 2);
+      if (!found) return;
+      name = found;
+    } catch {
+      return;
+    }
+  }
+  setPlace(name);
+  rememberRecent(name, box);
+}
+
+interface RecentPlace {
+  name: string;
+  box: Bbox;
+}
+
+function readRecent(): RecentPlace[] {
+  try {
+    const raw = localStorage.getItem("pathfinder-recent");
+    const parsed = raw ? (JSON.parse(raw) as RecentPlace[]) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberRecent(name: string, box: Bbox): void {
+  const list = readRecent().filter((item) => item.name !== name);
+  list.unshift({ name, box });
+  try {
+    localStorage.setItem("pathfinder-recent", JSON.stringify(list.slice(0, 5)));
+  } catch {
+    /* ignore quota */
+  }
+  renderRecent();
+}
+
+function renderRecent(): void {
+  const host = document.querySelector<HTMLElement>("#recent")!;
+  const list = readRecent();
+  host.replaceChildren();
+  host.hidden = list.length === 0;
+  for (const item of list) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = item.name;
+    button.addEventListener("click", () => {
+      void loadBox(item.box, item.name, false);
+    });
+    host.append(button);
+  }
+}
+
+async function restoreHash(): Promise<void> {
+  const params = new URLSearchParams(location.hash.replace(/^#/, ""));
+  if (!params.has("lat")) {
+    say("Search a city or load the roads in view.");
+    return;
+  }
+  hashLock = true;
+  const lat = Number(params.get("lat"));
+  const lng = Number(params.get("lng"));
+  const zoom = Number(params.get("z") || "12");
+  if (Number.isFinite(lat) && Number.isFinite(lng)) map.jumpTo({ center: [lng, lat], zoom: Number.isFinite(zoom) ? zoom : 12 });
+  if (params.has("a")) {
+    selected.clear();
+    selected.add("dijkstra");
+    for (const id of (params.get("a") || "").split(",")) {
+      if (ALGORITHMS.some((algo) => algo.id === id)) selected.add(id as AlgoId);
+    }
+    renderAlgos();
+  }
+  const savedPlace = params.get("place") || "";
+  if (savedPlace) setPlace(savedPlace);
+  const boxRaw = params.get("box");
+  if (boxRaw) {
+    const [south, west, north, east] = boxRaw.split(",").map(Number);
+    if ([south, west, north, east].every((n) => Number.isFinite(n))) {
+      await loadBox({ south, west, north, east }, savedPlace || "Saved view", false, { fit: false });
+      const apply = (raw: string | null): number | null => {
+        if (!raw || !graph) return null;
+        const [plat, plng] = raw.split(",").map(Number);
+        const snap = snapToNode(graph, plat, plng);
+        return snap && snap.meters < 150 ? snap.node : null;
+      };
+      startNode = apply(params.get("s"));
+      goalNode = apply(params.get("g"));
+      place = startNode === null ? "start" : "goal";
+      showRunHint(startNode === null);
+      renderTable();
+      syncOverlay(true);
+    }
+  }
+  hashLock = false;
+  writeHash();
 }
 
 function coverOf(plan: Coverage): Bbox {
@@ -310,6 +499,7 @@ async function race(): Promise<void> {
   const algos = ALGORITHMS.map((a) => a.id).filter((id) => selected.has(id));
   say("Searching…");
   playing = false;
+  const token = ++runToken;
   try {
     const reply = await rpc({
       type: "run",
@@ -320,6 +510,7 @@ async function race(): Promise<void> {
       graphId,
       blockKey: blockKey(),
     });
+    if (token !== runToken || reply.type === "cancelled") return;
     results = reply.results ?? [];
     shown = 0;
     playing = true;
@@ -382,11 +573,15 @@ map.on("click", (ev) => {
     startNode = snap.node;
     place = "goal";
     say("Start set. Click the goal.");
+    showRunHint(false);
   } else {
     goalNode = snap.node;
     place = "start";
     say("Goal set. Race when ready. The next click moves the start.");
+    showRunHint(false);
   }
+  renderTable();
+  writeHash();
   syncOverlay();
 });
 
@@ -409,8 +604,7 @@ document.querySelector<HTMLFormElement>("#search-form")!.addEventListener("submi
         button.textContent = hit.label;
         button.addEventListener("click", () => {
           hitsEl.hidden = true;
-          const name = hit.label.split(",")[0] || hit.label;
-          void loadBox(boxForHit(hit), name, false);
+          void loadBox(boxForHit(hit), shortPlace(hit.label), false);
         });
         hitsEl.append(button);
       }
@@ -487,13 +681,42 @@ speedInput.addEventListener("input", () => {
 });
 
 window.addEventListener("keydown", (ev) => {
-  if (ev.key === " " && document.activeElement?.tagName !== "INPUT") {
+  const typing = document.activeElement?.tagName === "INPUT";
+  if (ev.key === " " && !typing) {
     ev.preventDefault();
     pauseBtn.click();
   }
+  if (ev.key === "Escape" && !typing) {
+    ev.preventDefault();
+    newRun();
+  }
 });
+
+document.querySelector("#new-run")!.addEventListener("click", () => newRun());
+document.querySelector("#clear-results")!.addEventListener("click", () => {
+  clearResults();
+  say("Results cleared. Pins and roads are unchanged.");
+});
+document.querySelector("#panel-toggle")!.addEventListener("click", () => {
+  const hidden = document.body.classList.toggle("panel-hidden");
+  const button = document.querySelector<HTMLButtonElement>("#panel-toggle")!;
+  button.setAttribute("aria-pressed", hidden ? "true" : "false");
+  button.textContent = hidden ? "Show" : "Hide";
+  map.resize();
+  requestAnimationFrame(() => map.resize());
+});
+window.addEventListener("resize", () => map.resize());
+document.querySelector<HTMLInputElement>("#fade")!.addEventListener("input", (ev) => {
+  const value = Number((ev.target as HTMLInputElement).value);
+  document.querySelector("#fade-read")!.textContent = String(value);
+  overlay.opacity = value / 100;
+  syncOverlay(true);
+});
+
+map.on("moveend", () => writeHash());
 
 renderAlgos();
 renderPresets();
+renderRecent();
 requestAnimationFrame(tick);
-say("Search a city or load the roads in view.");
+void restoreHash();

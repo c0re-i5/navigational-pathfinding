@@ -16,9 +16,12 @@ export class Overlay {
   colors = new Map<string, string>();
   /** Bump when roads, pins, or the result list change. Shown-only updates must not. */
   epoch = 0;
+  /** 0 hides exploration and paths so basemap labels show through. Pins stay solid. */
+  opacity = 1;
 
   private cam = "";
   private seenEpoch = -1;
+  private seenOpacity = -1;
   private drawn = 0;
   private ready = false;
 
@@ -117,10 +120,11 @@ export class Overlay {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const g = this.graph;
     const cam = this.cameraKey();
-    const reset = cam !== this.cam || this.epoch !== this.seenEpoch || this.shown < this.drawn;
+    const reset = cam !== this.cam || this.epoch !== this.seenEpoch || this.opacity !== this.seenOpacity || this.shown < this.drawn;
     if (reset) {
       this.cam = cam;
       this.seenEpoch = this.epoch;
+      this.seenOpacity = this.opacity;
       this.drawn = 0;
       ctx.clearRect(0, 0, w, h);
     }
@@ -143,7 +147,9 @@ export class Overlay {
 
     const from = reset ? 0 : this.drawn;
     const to = this.shown;
-    for (const result of this.results) {
+    ctx.save();
+    ctx.globalAlpha = this.opacity;
+    if (this.opacity > 0.01) for (const result of this.results) {
       const color = this.colors.get(result.id) ?? "#fff";
       const n = Math.min(to, result.order.length);
       const startAt = Math.min(from, n);
@@ -174,6 +180,7 @@ export class Overlay {
       }
       ctx.stroke();
     }
+    ctx.restore();
 
     if (reset) {
       if (this.start !== null) this.pin(ctx, xy(this.start), "S");
