@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { haversine } from "../src/graph/haversine.ts";
-import { buildFromOverpass, graphFromEdges, type OverpassElement } from "../src/graph/build.ts";
+import { GraphBuilder, buildFromOverpass, graphFromEdges, type OverpassElement } from "../src/graph/build.ts";
+import { tilesCovering } from "../src/graph/tiles.ts";
 import { compileGraph } from "../src/graph/types.ts";
 import type { CsrGraph } from "../src/graph/types.ts";
 import { ALGORITHMS, buildAlt, runAlgorithm, type AlgoId } from "../src/search/algorithms.ts";
@@ -108,6 +109,65 @@ function assertSuite(g: CsrGraph, cases: [number, number][], label: string): voi
     }
   }
 }
+
+test("city-scale windows tile onto a stable grid and stay under the cap", () => {
+  const chicago = tilesCovering({ south: 41.644531, west: -87.940088, north: 42.023053, east: -87.524124 });
+  const rome = tilesCovering({ south: 41.655642, west: 12.234442, north: 42.141029, east: 12.85576 });
+  const lisbon = tilesCovering({ south: 38.691399, west: -9.229836, north: 38.796758, east: -9.086333 });
+  assert.ok(chicago.length >= 40 && chicago.length <= 180, String(chicago.length));
+  assert.ok(rome.length >= 70 && rome.length <= 180, String(rome.length));
+  assert.ok(lisbon.length >= 4 && lisbon.length <= 20, String(lisbon.length));
+  const again = tilesCovering({ south: 41.7, west: -87.8, north: 41.73, east: -87.76 });
+  const shifted = tilesCovering({ south: 41.701, west: -87.799, north: 41.729, east: -87.761 });
+  assert.deepEqual(again.map((b) => [b.south, b.west]), shifted.map((b) => [b.south, b.west]));
+});
+
+test("tiles that share a border merge into one directed graph", () => {
+  const west: OverpassElement[] = [
+    {
+      type: "way",
+      id: 1,
+      tags: { highway: "residential" },
+      nodes: [1, 2],
+      geometry: [
+        { lat: 41.88, lon: -87.64 },
+        { lat: 41.88, lon: -87.63 },
+      ],
+    },
+  ];
+  const east: OverpassElement[] = [
+    {
+      type: "way",
+      id: 1,
+      tags: { highway: "residential" },
+      nodes: [1, 2],
+      geometry: [
+        { lat: 41.88, lon: -87.64 },
+        { lat: 41.88, lon: -87.63 },
+      ],
+    },
+    {
+      type: "way",
+      id: 2,
+      tags: { highway: "residential", oneway: "yes" },
+      nodes: [2, 3],
+      geometry: [
+        { lat: 41.88, lon: -87.63 },
+        { lat: 41.881, lon: -87.62 },
+      ],
+    },
+  ];
+  const builder = new GraphBuilder();
+  builder.add(west);
+  builder.add(east);
+  const g = builder.finish();
+  assert.equal(g.n, 3);
+  assert.equal(g.fwdTo.length, 3);
+  const ref = runAlgorithm("dijkstra", g, 0, 2);
+  assert.equal(ref.found, true);
+  assert.equal(runAlgorithm("chain", g, 0, 2).found, true);
+  assert.ok(Math.abs(runAlgorithm("chain", g, 0, 2).cost - ref.cost) < 0.05);
+});
 
 test("haversine is about 83 m per 0.001 degree of longitude at Chicago", () => {
   const d = haversine(41.88, -87.63, 41.88, -87.629);
@@ -240,8 +300,8 @@ test("optimal algorithms match Dijkstra on a directed grid", () => {
   assertSuite(g, cases, "grid");
 });
 
-test("optimal algorithms match Dijkstra on Chicago, Rome, and Thunder Bay extracts", () => {
-  for (const name of ["chicago", "rome", "thunder-bay"]) {
+test("optimal algorithms match Dijkstra on Chicago, Rome, and Lisbon extracts", () => {
+  for (const name of ["chicago", "rome", "lisbon"]) {
     const g = loadFixture(name);
     const cases = pairs(g, 10, 21);
     assert.ok(cases.length >= 8, `${name} only produced ${cases.length} pairs`);
@@ -252,7 +312,7 @@ test("optimal algorithms match Dijkstra on Chicago, Rome, and Thunder Bay extrac
 });
 
 test("a closed segment is not used, and the remaining route stays optimal", () => {
-  const g = loadFixture("thunder-bay");
+  const g = loadFixture("lisbon");
   const [s, t] = pairs(g, 1, 4)[0];
   const open = runAlgorithm("dijkstra", g, s, t);
   assert.equal(open.found, true);

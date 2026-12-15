@@ -1,3 +1,4 @@
+import { haversine } from "../graph/haversine.ts";
 import { havNodes, type CsrGraph } from "../graph/types.ts";
 import { MinHeap } from "./heap.ts";
 import { findEdge, validatePath } from "./validate.ts";
@@ -124,6 +125,8 @@ export interface RunOptions {
   record?: boolean;
   alt?: AltData | null;
   blocked?: Uint8Array | null;
+  /** Precomputed at load time. Ignored when any road is closed. */
+  chain?: ChainIndex | null;
 }
 
 interface PartialResult {
@@ -288,21 +291,37 @@ function walkPrev(g: CsrGraph, prev: Int32Array, start: number, meet: number): n
   return stack;
 }
 
-function walkNext(g: CsrGraph, next: Int32Array, meet: number, goal: number): number[] {
+function walkToRoot(g: CsrGraph, prev: Int32Array, meet: number): { path: number[]; root: number } | null {
+  const stack = [meet];
+  let cur = meet;
+  let guard = 0;
+  while (prev[cur] >= 0) {
+    const e = prev[cur];
+    if (++guard > g.n + 2 || g.fwdTo[e] !== cur) return null;
+    const a = g.viaOff[e];
+    const b = g.viaOff[e + 1];
+    for (let i = b - 1; i >= a; i--) stack.push(g.via[i]);
+    cur = g.fwdTail[e];
+    stack.push(cur);
+  }
+  stack.reverse();
+  return { path: stack, root: cur };
+}
+
+function walkToTip(g: CsrGraph, next: Int32Array, meet: number): { path: number[]; tip: number } | null {
   const out = [meet];
   let cur = meet;
   let guard = 0;
-  while (cur !== goal) {
+  while (next[cur] >= 0) {
     const e = next[cur];
-    if (e < 0 || ++guard > g.n + 2) return [];
-    if (g.fwdTail[e] !== cur) return [];
+    if (++guard > g.n + 2 || g.fwdTail[e] !== cur) return null;
     const a = g.viaOff[e];
     const b = g.viaOff[e + 1];
     for (let i = a; i < b; i++) out.push(g.via[i]);
     cur = g.fwdTo[e];
     out.push(cur);
   }
-  return out;
+  return { path: out, tip: cur };
 }
 
 /**
@@ -312,6 +331,20 @@ function walkNext(g: CsrGraph, next: Int32Array, meet: number, goal: number): nu
  * Stop when the sum of the two frontier keys is at least the best meeting path
  * in reduced cost (Nicholson, made exact for A* by the feasible potential).
  */
+interface CoreSeed {
+  node: number;
+  cost: number;
+}
+
+interface SeededEnds {
+  seedsF: CoreSeed[];
+  seedsB: CoreSeed[];
+  sLat: number;
+  sLng: number;
+  tLat: number;
+  tLng: number;
+}
+
 function bidirectional(
   g: CsrGraph,
   start: number,
@@ -320,16 +353,23 @@ function bidirectional(
   potential: boolean,
   hOf: (node: number, target: number) => number,
   record: boolean,
+  ends?: SeededEnds,
 ): PartialResult {
-  if (start === goal) return trivial(start);
+  if (!ends && start === goal) return trivial(start);
   const n = g.n;
   const pi = potential ? new Float64Array(n) : null;
-  if (pi) {
-    for (let v = 0; v < n; v++) pi[v] = 0.5 * (hOf(v, goal) - hOf(v, start));
-  }
-  const piS = pi ? pi[start] : 0;
-  const piT = pi ? pi[goal] : 0;
-  const piOf = (v: number) => (pi ? pi[v] : 0);
+  const piSeen = potential ? new Uint8Array(n) : null;
+  const piAt = (v: number): number => {
+    if (!pi || !piSeen) return 0;
+    if (piSeen[v]) return pi[v];
+    piSeen[v] = 1;
+    pi[v] = ends
+      ? 0.5 * (haversine(g.lat[v], g.lng[v], ends.tLat, ends.tLng) - haversine(g.lat[v], g.lng[v], ends.sLat, ends.sLng))
+      : 0.5 * (hOf(v, goal) - hOf(v, start));
+    return pi[v];
+  };
+  const piS = ends ? 0.5 * haversine(ends.sLat, ends.sLng, ends.tLat, ends.tLng) : piAt(start);
+  const piT = ends ? -piS : piAt(goal);
 
   const gF = new Float64Array(n).fill(INF);
   const gB = new Float64Array(n).fill(INF);
@@ -337,15 +377,27 @@ function bidirectional(
   const next = new Int32Array(n).fill(-1);
   const doneF = new Uint8Array(n);
   const doneB = new Uint8Array(n);
-  gF[start] = 0;
-  gB[goal] = 0;
-
-  const keyF = (v: number) => gF[v] - piS + piOf(v);
-  const keyB = (v: number) => gB[v] - piOf(v) + piT;
+  const keyF = (v: number) => gF[v] - piS + piAt(v);
+  const keyB = (v: number) => gB[v] - piAt(v) + piT;
   const heapF = new MinHeap(n);
   const heapB = new MinHeap(n);
-  heapF.decrease(start, keyF(start));
-  heapB.decrease(goal, keyB(goal));
+  const seedSide = (seeds: CoreSeed[], dist: Float64Array, heap: MinHeap, key: (v: number) => number) => {
+    for (const seed of seeds) {
+      if (seed.cost < dist[seed.node]) {
+        dist[seed.node] = seed.cost;
+        heap.decrease(seed.node, key(seed.node));
+      }
+    }
+  };
+  if (ends) {
+    seedSide(ends.seedsF, gF, heapF, keyF);
+    seedSide(ends.seedsB, gB, heapB, keyB);
+  } else {
+    gF[start] = 0;
+    gB[goal] = 0;
+    heapF.decrease(start, keyF(start));
+    heapB.decrease(goal, keyB(goal));
+  }
 
   let bestOrig = INF;
   let meet = -1;
@@ -416,12 +468,11 @@ function bidirectional(
   }
 
   if (meet < 0 || bestOrig >= INF) return { found: false, path: [], explored, order, note: "" };
-  const left = walkPrev(g, prev, start, meet);
-  if (left.length === 0) return { found: false, path: [], explored, order, note: "" };
-  if (meet === goal) return { found: true, path: left, explored, order, note: "" };
-  const right = walkNext(g, next, meet, goal);
-  if (right.length === 0) return { found: false, path: [], explored, order, note: "" };
-  return { found: true, path: left.concat(right.slice(1)), explored, order, note: "" };
+  const up = walkToRoot(g, prev, meet);
+  const down = walkToTip(g, next, meet);
+  if (!up || !down) return { found: false, path: [], explored, order, note: "" };
+  if (!ends && (up.root !== start || down.tip !== goal)) return { found: false, path: [], explored, order, note: "" };
+  return { found: true, path: up.path.concat(down.path.slice(1)), explored, order, note: "" };
 }
 
 export interface AltData {
@@ -603,11 +654,20 @@ function directedEnds(g: CsrGraph, u: number, blocked: Uint8Array | null): { out
   return { outs, ins };
 }
 
+interface RawChain {
+  nodes: number[];
+  coreA: number;
+  coreB: number;
+}
+
 interface CorePack {
   g: CsrGraph;
   viaOff: Uint32Array;
   via: Uint32Array;
   toOrig: Uint32Array;
+  origToCore: Int32Array;
+  /** Every degree-2 walk, even if a shorter parallel edge won between the same junctions. */
+  raw: RawChain[];
 }
 
 /**
@@ -619,8 +679,9 @@ function buildCore(g: CsrGraph, start: number, goal: number, blocked: Uint8Array
   const n = g.n;
   const pair: number[][] = Array.from({ length: n }, () => []);
   const isLine = new Uint8Array(n);
+  const pinned = (u: number) => (start >= 0 && u === start) || (goal >= 0 && u === goal);
   for (let u = 0; u < n; u++) {
-    if (u === start || u === goal) continue;
+    if (pinned(u)) continue;
     const { outs, ins } = directedEnds(g, u, blocked);
     const all = new Set<number>([...outs, ...ins]);
     const through =
@@ -631,12 +692,61 @@ function buildCore(g: CsrGraph, start: number, goal: number, blocked: Uint8Array
     pair[u] = [...all];
   }
 
+  const minW = (u: number, v: number): number => {
+    const e = findEdge(g, u, v, blocked);
+    return e < 0 ? INF : g.fwdW[e];
+  };
+
+  const walked: { origin: number; head: number; via: number[]; cost: number }[] = [];
+  const inChain = new Uint8Array(n);
+  for (let origin = 0; origin < n; origin++) {
+    if (isLine[origin]) continue;
+    const seenStart = new Set<number>();
+    for (let e = g.fwdOff[origin]; e < g.fwdOff[origin + 1]; e++) {
+      if (blocked && blocked[g.fwdSeg[e]]) continue;
+      const first = g.fwdTo[e];
+      if (!isLine[first] || seenStart.has(first)) continue;
+      seenStart.add(first);
+      const via: number[] = [];
+      const seen = new Set<number>();
+      let prev = origin;
+      let cur = first;
+      let cost = minW(origin, first);
+      let broken = cost >= INF;
+      while (!broken && isLine[cur]) {
+        if (seen.has(cur) || via.length > n) {
+          broken = true;
+          break;
+        }
+        seen.add(cur);
+        via.push(cur);
+        const ns = pair[cur];
+        if (ns.length !== 2) {
+          broken = true;
+          break;
+        }
+        const nxt = ns[0] === prev ? ns[1] : ns[0];
+        const step = minW(cur, nxt);
+        if (step >= INF) {
+          broken = true;
+          break;
+        }
+        cost += step;
+        prev = cur;
+        cur = nxt;
+      }
+      if (broken || isLine[cur] || cur === origin) continue;
+      walked.push({ origin, head: cur, via, cost });
+      for (const node of via) inChain[node] = 1;
+    }
+  }
+
   const toOrig: number[] = [];
   const origToCore = new Int32Array(n);
   origToCore.fill(-1);
   for (let u = 0; u < n; u++) {
-    if (isLine[u]) continue;
-    if (u !== start && u !== goal && g.fwdOff[u + 1] === g.fwdOff[u] && g.revOff[u + 1] === g.revOff[u]) continue;
+    if (inChain[u]) continue;
+    if (!pinned(u) && g.fwdOff[u + 1] === g.fwdOff[u] && g.revOff[u + 1] === g.revOff[u]) continue;
     origToCore[u] = toOrig.length;
     toOrig.push(u);
   }
@@ -648,55 +758,26 @@ function buildCore(g: CsrGraph, start: number, goal: number, blocked: Uint8Array
     via: number[];
   }
   const best = new Map<string, Sc>();
-
-  const minW = (u: number, v: number): number => {
-    const e = findEdge(g, u, v, blocked);
-    return e < 0 ? INF : g.fwdW[e];
-  };
-
-  for (const origin of toOrig) {
+  const raw: RawChain[] = [];
+  for (const item of walked) {
+    if (inChain[item.origin] || inChain[item.head]) continue;
+    const coreA = origToCore[item.origin];
+    const coreB = origToCore[item.head];
+    if (coreA < 0 || coreB < 0 || coreA === coreB) continue;
+    raw.push({ nodes: [item.origin, ...item.via, item.head], coreA, coreB });
+    keep(best, coreA, coreB, item.cost, item.via);
+  }
+  for (let u = 0; u < n; u++) {
+    if (origToCore[u] < 0) continue;
     const seenStart = new Set<number>();
-    for (let e = g.fwdOff[origin]; e < g.fwdOff[origin + 1]; e++) {
+    for (let e = g.fwdOff[u]; e < g.fwdOff[u + 1]; e++) {
       if (blocked && blocked[g.fwdSeg[e]]) continue;
-      const first = g.fwdTo[e];
-      if (seenStart.has(first)) continue;
-      seenStart.add(first);
-      if (!isLine[first]) {
-        keep(best, origToCore[origin], origToCore[first], minW(origin, first), []);
-        continue;
-      }
-      const via: number[] = [];
-      const seen = new Set<number>();
-      let prev = origin;
-      let cur = first;
-      let cost = minW(origin, first);
-      let broken = false;
-      while (isLine[cur]) {
-        if (seen.has(cur)) {
-          broken = true;
-          break;
-        }
-        seen.add(cur);
-        via.push(cur);
-        const ns = pair[cur];
-        const nxt = ns[0] === prev ? ns[1] : ns[0];
-        const step = minW(cur, nxt);
-        if (step >= INF) {
-          broken = true;
-          break;
-        }
-        cost += step;
-        prev = cur;
-        cur = nxt;
-        if (via.length > n) {
-          broken = true;
-          break;
-        }
-      }
-      if (broken) continue;
-      const headCore = origToCore[cur];
-      if (headCore < 0 || headCore === origToCore[origin]) continue;
-      keep(best, origToCore[origin], headCore, cost, via);
+      const v = g.fwdTo[e];
+      if (inChain[v] || seenStart.has(v)) continue;
+      seenStart.add(v);
+      const coreB = origToCore[v];
+      if (coreB < 0 || coreB === origToCore[u]) continue;
+      keep(best, origToCore[u], coreB, g.fwdW[e], []);
     }
   }
 
@@ -770,7 +851,7 @@ function buildCore(g: CsrGraph, start: number, goal: number, blocked: Uint8Array
     viaOff: emptyVia,
     via: new Uint32Array(),
   };
-  return { g: core, viaOff, via, toOrig: Uint32Array.from(toOrig) };
+  return { g: core, viaOff, via, toOrig: Uint32Array.from(toOrig), origToCore, raw };
 }
 
 function keep(best: Map<string, { tail: number; head: number; w: number; via: number[] }>, tail: number, head: number, w: number, via: number[]): void {
@@ -805,16 +886,221 @@ function unpackCore(pack: CorePack, corePath: number[]): number[] {
   return out;
 }
 
-function chainBiAstar(g: CsrGraph, start: number, goal: number, blocked: Uint8Array | null, record: boolean): PartialResult {
-  if (start === goal) return trivial(start);
+interface ChainRec {
+  nodes: number[];
+  /** Cost from this node to the far junction, along the chain direction. */
+  toB: number[];
+  /** Cost from the far junction back to this node. Null when the chain is one-way. */
+  fromB: number[] | null;
+  coreA: number;
+  coreB: number;
+}
+
+export interface ChainIndex {
+  pack: CorePack;
+  nodeChain: Int32Array;
+  nodePos: Int32Array;
+  chains: ChainRec[];
+  junctions: number;
+}
+
+interface Hop {
+  core: number;
+  cost: number;
+  via: number[];
+}
+
+const chainCache = new WeakMap<CsrGraph, ChainIndex>();
+
+function edgeW(g: CsrGraph, u: number, v: number): number {
+  const e = findEdge(g, u, v, null);
+  return e < 0 ? INF : g.fwdW[e];
+}
+
+/** Contract every degree-2 chain once. Queries reuse this, including when the pin sits mid-block. */
+export function prepareChain(g: CsrGraph, blocked: Uint8Array | null): ChainIndex {
+  if (!blocked) {
+    const hit = chainCache.get(g);
+    if (hit) return hit;
+  }
+  const pack = buildCore(g, -1, -1, blocked);
+  const chains: ChainRec[] = [];
+  const nodeChain = new Int32Array(g.n).fill(-1);
+  const nodePos = new Int32Array(g.n).fill(-1);
+  const seen = new Set<string>();
+
+  for (const raw of pack.raw) {
+    const key = raw.nodes.join(",");
+    const reversed = [...raw.nodes].reverse().join(",");
+    if (seen.has(key) || seen.has(reversed)) continue;
+    seen.add(key);
+    const nodes = raw.nodes;
+    const toB = new Array<number>(nodes.length).fill(0);
+    let broken = false;
+    for (let i = nodes.length - 2; i >= 0; i--) {
+      const w = edgeW(g, nodes[i], nodes[i + 1]);
+      if (w >= INF) {
+        broken = true;
+        break;
+      }
+      toB[i] = w + toB[i + 1];
+    }
+    if (broken) continue;
+    const fromB = new Array<number>(nodes.length).fill(0);
+    let rev = true;
+    for (let i = nodes.length - 2; i >= 0; i--) {
+      const w = edgeW(g, nodes[i + 1], nodes[i]);
+      if (w >= INF) {
+        rev = false;
+        break;
+      }
+      fromB[i] = w + fromB[i + 1];
+    }
+    const id = chains.length;
+    chains.push({ nodes, toB, fromB: rev ? fromB : null, coreA: raw.coreA, coreB: raw.coreB });
+    for (let i = 1; i < nodes.length - 1; i++) {
+      if (nodeChain[nodes[i]] >= 0) continue;
+      nodeChain[nodes[i]] = id;
+      nodePos[nodes[i]] = i;
+    }
+  }
+
+  const index: ChainIndex = { pack, nodeChain, nodePos, chains, junctions: pack.g.n };
+  if (!blocked) chainCache.set(g, index);
+  return index;
+}
+
+function hops(index: ChainIndex, node: number, towardGoal: boolean): Hop[] {
+  const core = index.pack.origToCore[node];
+  if (core >= 0) return [{ core, cost: 0, via: [] }];
+  const id = index.nodeChain[node];
+  if (id < 0) return [];
+  const chain = index.chains[id];
+  const i = index.nodePos[node];
+  const last = chain.nodes.length - 1;
+  const out: Hop[] = [];
+  if (!towardGoal) {
+    out.push({
+      core: chain.coreA,
+      cost: chain.toB[0] - chain.toB[i],
+      via: chain.nodes.slice(1, i),
+    });
+    if (chain.fromB) {
+      out.push({
+        core: chain.coreB,
+        cost: chain.fromB[i],
+        via: chain.nodes.slice(i + 1, last).reverse(),
+      });
+    }
+    return out;
+  }
+  out.push({
+    core: chain.coreB,
+    cost: chain.toB[i],
+    via: chain.nodes.slice(i + 1, last),
+  });
+  if (chain.fromB) {
+    out.push({
+      core: chain.coreA,
+      cost: chain.fromB[0] - chain.fromB[i],
+      via: chain.nodes.slice(1, i).reverse(),
+    });
+  }
+  return out;
+}
+
+function directChain(index: ChainIndex, start: number, goal: number): number[] | null {
+  const id = index.nodeChain[start];
+  if (id < 0 || index.nodeChain[goal] !== id) {
+    if (index.pack.origToCore[start] >= 0 || index.pack.origToCore[goal] >= 0) return null;
+    return null;
+  }
+  const chain = index.chains[id];
+  const a = index.nodePos[start];
+  const b = index.nodePos[goal];
+  if (a < 0 || b < 0) return null;
+  if (a < b) return chain.nodes.slice(a, b + 1);
+  if (a > b && chain.fromB) return chain.nodes.slice(b, a + 1).reverse();
+  return null;
+}
+
+function chainOnIndex(g: CsrGraph, index: ChainIndex, start: number, goal: number, record: boolean): PartialResult {
+  const note = `${index.junctions} junctions / ${g.n} nodes`;
+  const direct = directChain(index, start, goal);
+  const forward = hops(index, start, true);
+  const backward = hops(index, goal, false);
+  if (forward.length === 0 || backward.length === 0) {
+    return direct ? { found: true, path: direct, explored: 0, order: [], note } : { found: false, path: [], explored: 0, order: [], note };
+  }
+  const search = bidirectional(
+    index.pack.g,
+    forward[0].core,
+    backward[0].core,
+    null,
+    true,
+    (node, target) => havNodes(index.pack.g, node, target),
+    record,
+    {
+      seedsF: forward.map((h) => ({ node: h.core, cost: h.cost })),
+      seedsB: backward.map((h) => ({ node: h.core, cost: h.cost })),
+      sLat: g.lat[start],
+      sLng: g.lng[start],
+      tLat: g.lat[goal],
+      tLng: g.lng[goal],
+    },
+  );
+  const order = search.order.map((coreId) => index.pack.toOrig[coreId]);
+  let bestPath: number[] | null = direct;
+  let bestCost = direct ? pathWeight(g, direct) : INF;
+  if (search.found && search.path.length > 0) {
+    const unpacked = unpackCore(index.pack, search.path);
+    if (unpacked.length > 0) {
+      const root = search.path[0];
+      const tip = search.path[search.path.length - 1];
+      const seedF = lowest(forward, root);
+      const seedB = lowest(backward, tip);
+      if (seedF && seedB) {
+        let full = unpacked;
+        if (seedF.via.length > 0 || full[0] !== start) full = [start, ...seedF.via, ...full];
+        if (seedB.via.length > 0 || full[full.length - 1] !== goal) full = [...full, ...seedB.via, goal];
+        const cost = pathWeight(g, full);
+        if (cost < bestCost) {
+          bestCost = cost;
+          bestPath = full;
+        }
+      }
+    }
+  }
+  if (!bestPath || bestCost >= INF) return { found: false, path: [], explored: search.explored, order, note };
+  return { found: true, path: bestPath, explored: search.explored, order, note };
+}
+
+function lowest(hopsList: Hop[], core: number): Hop | null {
+  let best: Hop | null = null;
+  for (const hop of hopsList) {
+    if (hop.core !== core) continue;
+    if (!best || hop.cost < best.cost) best = hop;
+  }
+  return best;
+}
+
+function pathWeight(g: CsrGraph, path: number[]): number {
+  let cost = 0;
+  for (let i = 0; i < path.length - 1; i++) {
+    const w = edgeW(g, path[i], path[i + 1]);
+    if (w >= INF) return INF;
+    cost += w;
+  }
+  return cost;
+}
+
+function chainPinned(g: CsrGraph, start: number, goal: number, blocked: Uint8Array | null, record: boolean): PartialResult {
   const pack = buildCore(g, start, goal, blocked);
-  const cs = indexOfOrig(pack, start);
-  const ct = indexOfOrig(pack, goal);
+  const cs = pack.origToCore[start];
+  const ct = pack.origToCore[goal];
   if (cs < 0 || ct < 0) return { found: false, path: [], explored: 0, order: [], note: "" };
   const search = bidirectional(pack.g, cs, ct, null, true, (node, target) => havNodes(pack.g, node, target), record);
-  if (!search.found) {
-    return { ...search, note: `${pack.g.n} junctions / ${g.n} nodes` };
-  }
+  if (!search.found) return { ...search, note: `${pack.g.n} junctions / ${g.n} nodes` };
   const path = unpackCore(pack, search.path);
   return {
     found: path.length > 0,
@@ -825,9 +1111,24 @@ function chainBiAstar(g: CsrGraph, start: number, goal: number, blocked: Uint8Ar
   };
 }
 
-function indexOfOrig(pack: CorePack, orig: number): number {
-  for (let i = 0; i < pack.toOrig.length; i++) if (pack.toOrig[i] === orig) return i;
-  return -1;
+function chainBiAstar(
+  g: CsrGraph,
+  start: number,
+  goal: number,
+  blocked: Uint8Array | null,
+  record: boolean,
+  prepared: ChainIndex | null,
+): PartialResult {
+  if (start === goal) return trivial(start);
+  if (hasBlocked(blocked)) return chainPinned(g, start, goal, blocked, record);
+  const index = prepared ?? prepareChain(g, null);
+  return chainOnIndex(g, index, start, goal, record);
+}
+
+function hasBlocked(blocked: Uint8Array | null): boolean {
+  if (!blocked) return false;
+  for (let i = 0; i < blocked.length; i++) if (blocked[i]) return true;
+  return false;
 }
 
 export function runAlgorithm(
@@ -869,7 +1170,7 @@ export function runAlgorithm(
   else if (id === "bi-astar") part = bidirectional(g, start, goal, blocked, true, (node, target) => havNodes(g, node, target), record);
   else if (id === "bounded") part = boundedAstar(g, start, goal, blocked, record);
   else if (id === "corridor") part = corridorAstar(g, start, goal, blocked, record);
-  else part = chainBiAstar(g, start, goal, blocked, record);
+  else part = chainBiAstar(g, start, goal, blocked, record, options.chain ?? null);
 
   return finish(id, spec.optimal, g, start, goal, part, blocked, performance.now() - t0);
 }

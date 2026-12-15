@@ -176,7 +176,7 @@ h2 {
 
 .hint { margin: 0.75rem 0 0; }
 
-.row { display: flex; gap: 0.45rem; }
+.row { display: flex; flex-wrap: wrap; gap: 0.45rem; }
 
 .row button { flex: 1; }
 

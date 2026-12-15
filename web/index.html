@@ -30,6 +30,7 @@
           <p id="graph-stat" class="stat">No network loaded</p>
           <div class="row">
             <button type="button" id="load-view">Load view</button>
+            <button type="button" id="load-more">Load more</button>
             <button type="button" id="mode" aria-pressed="false">Close roads</button>
           </div>
         </section>
@@ -49,7 +50,7 @@
             <input id="speed" type="range" min="1" max="400" value="8" />
             <span id="speed-read" class="num">8</span>
           </label>
-          <p class="hint">Click the map for start, then goal. Space pauses. Dijkstra is the reference for Δ%.</p>
+          <p class="hint">Click the map for start, then goal. Load more grows the area by the view, or by one ring if the view is already loaded. Space pauses. Dijkstra is the reference for Δ%.</p>
         </section>
         <section class="grow">
           <h2>Results</h2>

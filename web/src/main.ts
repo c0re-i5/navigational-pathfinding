@@ -2,15 +2,17 @@ import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./style.css";
 import { nearestSegment, snapToNode } from "./graph/build.ts";
-import { loadRoads, searchCity, windowAround, type Bbox } from "./graph/load.ts";
+import { assertCoverage, fetchTiles, searchCity, type Bbox, type GeocodeHit } from "./graph/load.ts";
+import { TILE_DEG, expandBox, tileKey, unionBox, type Coverage } from "./graph/tiles.ts";
 import type { CsrGraph } from "./graph/types.ts";
 import { Overlay } from "./overlay.ts";
 import { ALGORITHMS, type AlgoId, type SearchResult } from "./search/algorithms.ts";
 
-const PRESETS: { name: string; lat: number; lng: number; dLat: number; dLng: number }[] = [
-  { name: "Chicago", lat: 41.8835, lng: -87.632, dLat: 0.009, dLng: 0.011 },
-  { name: "Rome", lat: 41.8982, lng: 12.4765, dLat: 0.008, dLng: 0.01 },
-  { name: "Thunder Bay", lat: 48.3822, lng: -89.246, dLat: 0.014, dLng: 0.02 },
+/** City boundaries from Nominatim. These are whole municipalities, not a downtown window. */
+const PRESETS: { name: string; box: Bbox }[] = [
+  { name: "Chicago", box: { south: 41.644531, west: -87.940088, north: 42.023053, east: -87.524124 } },
+  { name: "Rome", box: { south: 41.655642, west: 12.234442, north: 42.141029, east: 12.85576 } },
+  { name: "Lisbon", box: { south: 38.691399, west: -9.229836, north: 38.796758, east: -9.086333 } },
 ];
 
 const DEFAULT_ON = new Set<AlgoId>(["dijkstra", "astar", "bi-astar", "greedy", "chain"]);
@@ -48,6 +50,23 @@ let shown = 0;
 let playing = false;
 let playNoted = false;
 let worker: Worker | null = null;
+let loading = false;
+let loadedBox: Bbox | null = null;
+let loadedTiles = new Set<string>();
+let junctions = 0;
+const rpcWait = new Map<number, (msg: WorkerReply) => void>();
+let rpcSeq = 0;
+
+interface WorkerReply {
+  id: number;
+  type: string;
+  message?: string;
+  results?: SearchResult[];
+  graph?: CsrGraph;
+  buildMs?: number;
+  chainMs?: number;
+  junctions?: number;
+}
 
 const selected = new Set<AlgoId>(DEFAULT_ON);
 
@@ -115,7 +134,7 @@ function renderPresets(): void {
     button.type = "button";
     button.textContent = preset.name;
     button.addEventListener("click", () => {
-      void loadBox(windowAround(preset.lat, preset.lng, preset.dLat, preset.dLng), preset.name);
+      void loadBox(preset.box, preset.name, false);
     });
     host.append(button);
   }
@@ -143,7 +162,7 @@ function renderTable(): void {
   }
 }
 
-function syncOverlay(): void {
+function syncOverlay(full = true): void {
   overlay.graph = graph;
   overlay.blocked = blocked;
   overlay.start = startNode;
@@ -151,6 +170,10 @@ function syncOverlay(): void {
   overlay.results = results;
   overlay.shown = shown;
   overlay.colors = new Map(ALGORITHMS.map((a) => [a.id, a.color]));
+  if (full) {
+    overlay.epoch++;
+    overlay.pushRoads();
+  }
   overlay.repaint();
 }
 
@@ -164,57 +187,118 @@ function clearRun(): void {
   syncOverlay();
 }
 
-async function loadBox(box: Bbox, label: string): Promise<void> {
-  try {
-    const g = await loadRoads(box, say);
-    graph = g;
-    graphId++;
-    blocked = new Uint8Array(g.segCount);
-    startNode = null;
-    goalNode = null;
-    place = "start";
-    clearRun();
-    const nodes = g.n.toLocaleString();
-    const edges = g.fwdTo.length.toLocaleString();
-    graphStat.textContent = `${label} · ${nodes} nodes · ${edges} directed edges`;
-    say(`Loaded ${label}. Click a road for the start.`);
-    map.fitBounds(
-      [
-        [box.west, box.south],
-        [box.east, box.north],
-      ],
-      { padding: 36, duration: 700 },
-    );
-    syncOverlay();
-  } catch (err) {
-    say(err instanceof Error ? err.message : String(err));
-  }
-}
-
 function ensureWorker(): Worker {
   if (!worker) {
     worker = new Worker(new URL("./search/worker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = (ev: MessageEvent<{ type: string; results?: SearchResult[]; message?: string }>) => {
-      if (ev.data.type === "error") {
-        say(ev.data.message ?? "Search failed");
-        return;
-      }
-      results = ev.data.results ?? [];
-      shown = 0;
-      playing = true;
-      playNoted = false;
-      pauseBtn.textContent = "Pause";
-      renderTable();
-      syncOverlay();
-      const n = results.reduce((s, r) => s + r.explored, 0);
-      say(`Computed ${results.length} searches, ${n.toLocaleString()} expansions. Playing the race.`);
+    worker.onmessage = (ev: MessageEvent<WorkerReply>) => {
+      const reply = ev.data;
+      const waiter = rpcWait.get(reply.id);
+      if (!waiter) return;
+      rpcWait.delete(reply.id);
+      waiter(reply);
     };
     worker.onerror = () => say("The search worker failed to start.");
   }
   return worker;
 }
 
-function race(): void {
+function rpc(msg: Record<string, unknown>): Promise<WorkerReply> {
+  const id = ++rpcSeq;
+  return new Promise((resolve, reject) => {
+    rpcWait.set(id, (reply) => {
+      if (reply.type === "error") reject(new Error(reply.message ?? "Search failed"));
+      else resolve(reply);
+    });
+    ensureWorker().postMessage({ ...msg, id });
+  });
+}
+
+async function loadBox(box: Bbox, label: string, expand: boolean): Promise<void> {
+  if (loading) {
+    say("A load is already running.");
+    return;
+  }
+  loading = true;
+  const started = performance.now();
+  try {
+    const target = expand && loadedBox ? unionBox(loadedBox, box) : box;
+    const { tiles, failed, plan } = await fetchTiles(target, say, 3, expand ? loadedTiles : undefined);
+    if (!expand) {
+      await rpc({ type: "reset" });
+      loadedTiles = new Set();
+      loadedBox = null;
+    }
+    let added = 0;
+    for (const tile of tiles) {
+      if (!tile.ok) continue;
+      loadedTiles.add(tileKey(tile.box));
+      if (!tile.elements.length) continue;
+      await rpc({ type: "add", elements: tile.elements });
+      added++;
+    }
+    if (!expand) {
+      for (const tile of plan.tiles) {
+        if (tiles.some((got) => got.ok && tileKey(got.box) === tileKey(tile))) loadedTiles.add(tileKey(tile));
+      }
+    }
+    graphId++;
+    say(`${label}: building the graph in the worker…`);
+    const ready = await rpc({ type: "finish", graphId });
+    if (!ready.graph || ready.graph.fwdTo.length === 0) {
+      throw new Error(failed.length ? `No roads. ${failed[0]}` : "No drivable roads in this area.");
+    }
+    graph = ready.graph;
+    junctions = ready.junctions ?? 0;
+    loadedBox = coverOf(plan);
+    const previousBlocked = blocked;
+    blocked = new Uint8Array(graph.segCount);
+    if (expand && previousBlocked) {
+      blocked.set(previousBlocked.subarray(0, Math.min(previousBlocked.length, blocked.length)));
+    }
+    if (!expand) {
+      startNode = null;
+      goalNode = null;
+      place = "start";
+    }
+    clearRun();
+    const secs = ((performance.now() - started) / 1000).toFixed(1);
+    graphStat.textContent = `${label} · ${graph.n.toLocaleString()} nodes · ${graph.fwdTo.length.toLocaleString()} edges · ${junctions.toLocaleString()} junctions`;
+    const failNote = failed.length ? ` ${failed.length} tiles failed and were skipped.` : "";
+    say(
+      `Loaded ${label} in ${secs} s (${added} new tiles, chain contraction ${(ready.chainMs ?? 0).toFixed(0)} ms).${failNote} Click a road for the start.`,
+    );
+    if (!expand) {
+      map.fitBounds(
+        [
+          [box.west, box.south],
+          [box.east, box.north],
+        ],
+        { padding: 36, duration: 700 },
+      );
+    }
+    syncOverlay(true);
+  } catch (err) {
+    say(err instanceof Error ? err.message : String(err));
+  } finally {
+    loading = false;
+  }
+}
+
+function coverOf(plan: Coverage): Bbox {
+  let south = Infinity;
+  let west = Infinity;
+  let north = -Infinity;
+  let east = -Infinity;
+  for (const tile of plan.tiles) {
+    south = Math.min(south, tile.south);
+    west = Math.min(west, tile.west);
+    north = Math.max(north, tile.north);
+    east = Math.max(east, tile.east);
+  }
+  return { south, west, north, east };
+}
+
+async function race(): Promise<void> {
   if (!graph || startNode === null || goalNode === null) {
     say("Load roads, then set a start and a goal.");
     return;
@@ -226,16 +310,28 @@ function race(): void {
   const algos = ALGORITHMS.map((a) => a.id).filter((id) => selected.has(id));
   say("Searching…");
   playing = false;
-  ensureWorker().postMessage({
-    type: "run",
-    graph,
-    start: startNode,
-    goal: goalNode,
-    algos,
-    blocked,
-    graphId,
-    blockKey: blockKey(),
-  });
+  try {
+    const reply = await rpc({
+      type: "run",
+      start: startNode,
+      goal: goalNode,
+      algos,
+      blocked,
+      graphId,
+      blockKey: blockKey(),
+    });
+    results = reply.results ?? [];
+    shown = 0;
+    playing = true;
+    playNoted = false;
+    pauseBtn.textContent = "Pause";
+    renderTable();
+    syncOverlay(true);
+    const n = results.reduce((s, r) => s + r.explored, 0);
+    say(`Computed ${results.length} searches, ${n.toLocaleString()} expansions. Playing the race.`);
+  } catch (err) {
+    say(err instanceof Error ? err.message : String(err));
+  }
 }
 
 function maxFrame(): number {
@@ -254,7 +350,7 @@ function tick(): void {
         say("Playback finished.");
       }
     }
-    syncOverlay();
+    syncOverlay(false);
   }
   requestAnimationFrame(tick);
 }
@@ -313,23 +409,57 @@ document.querySelector<HTMLFormElement>("#search-form")!.addEventListener("submi
         button.textContent = hit.label;
         button.addEventListener("click", () => {
           hitsEl.hidden = true;
-          void loadBox(windowAround(hit.lat, hit.lng, 0.01, 0.012), hit.label.split(",")[0] || hit.label);
+          const name = hit.label.split(",")[0] || hit.label;
+          void loadBox(boxForHit(hit), name, false);
         });
         hitsEl.append(button);
       }
-      say("Pick a match. A window around its center will load, not the whole city.");
+      say("Pick a match. A city loads its boundary when that fits; a huge region loads a window around the center.");
     } catch (err) {
       say(err instanceof Error ? err.message : String(err));
     }
   })();
 });
 
-document.querySelector("#load-view")!.addEventListener("click", () => {
+function viewBox(): Bbox {
   const b = map.getBounds();
-  void loadBox(
-    { south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() },
-    "Current view",
-  );
+  return { south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() };
+}
+
+function boxForHit(hit: GeocodeHit): Bbox {
+  if (hit.box) {
+    try {
+      assertCoverage(hit.box);
+      return hit.box;
+    } catch {
+      /* boundary is past the tile cap; fall back to a window on the center */
+    }
+  }
+  return {
+    south: hit.lat - 0.08,
+    north: hit.lat + 0.08,
+    west: hit.lng - 0.1,
+    east: hit.lng + 0.1,
+  };
+}
+
+document.querySelector("#load-view")!.addEventListener("click", () => {
+  void loadBox(viewBox(), "Current view", false);
+});
+
+document.querySelector("#load-more")!.addEventListener("click", () => {
+  const view = viewBox();
+  if (!loadedBox) {
+    void loadBox(view, "Current view", false);
+    return;
+  }
+  const viewInside =
+    view.south >= loadedBox.south &&
+    view.north <= loadedBox.north &&
+    view.west >= loadedBox.west &&
+    view.east <= loadedBox.east;
+  const target = viewInside ? expandBox(loadedBox, TILE_DEG) : unionBox(loadedBox, view);
+  void loadBox(target, "Around here", true);
 });
 
 modeBtn.addEventListener("click", () => {
@@ -350,7 +480,7 @@ document.querySelector("#step")!.addEventListener("click", () => {
   playing = false;
   pauseBtn.textContent = "Play";
   shown = Math.min(maxFrame(), shown + 1);
-  syncOverlay();
+  syncOverlay(false);
 });
 speedInput.addEventListener("input", () => {
   speedRead.textContent = speedInput.value;

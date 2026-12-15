@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { haversine } from "../src/graph/haversine.ts";
 import { graphFromEdges } from "../src/graph/build.ts";
 import { compileGraph, type CsrGraph } from "../src/graph/types.ts";
-import { buildAlt, runAlgorithm, type AlgoId, type AltData } from "../src/search/algorithms.ts";
+import { buildAlt, prepareChain, runAlgorithm, type AlgoId, type AltData, type ChainIndex } from "../src/search/algorithms.ts";
 
 /**
  * Honest timing against A* and bidirectional A*.
@@ -112,6 +112,9 @@ function benchGraph(name: string, g: CsrGraph, seed: number): void {
   const altT = performance.now();
   const alt: AltData = buildAlt(g, null);
   const prep = performance.now() - altT;
+  const chainT = performance.now();
+  const chain: ChainIndex = prepareChain(g, null);
+  const chainPrep = performance.now() - chainT;
   const stat = new Map<AlgoId, { exp: number[]; ms: number[]; gap: number[] }>();
   for (const id of QUERY) stat.set(id, { exp: [], ms: [], gap: [] });
   stat.set("alt", { exp: [], ms: [], gap: [] });
@@ -122,7 +125,7 @@ function benchGraph(name: string, g: CsrGraph, seed: number): void {
       let result = ref;
       if (id !== "dijkstra") {
         const t0 = performance.now();
-        result = runAlgorithm(id, g, s, t, { alt: id === "alt" ? alt : null });
+        result = runAlgorithm(id, g, s, t, { alt: id === "alt" ? alt : null, chain: id === "chain" ? chain : null });
         ms = performance.now() - t0;
       } else {
         const t0 = performance.now();
@@ -136,7 +139,7 @@ function benchGraph(name: string, g: CsrGraph, seed: number): void {
     }
   }
   console.log(`\n### ${name}  (${g.n} nodes, ${g.fwdTo.length} edges, ${pairs.length} pairs)`);
-  console.log(`ALT landmark preprocess: ${prep.toFixed(1)} ms (excluded from the ALT query column)`);
+  console.log(`ALT landmark preprocess: ${prep.toFixed(1)} ms. Chain contraction: ${chainPrep.toFixed(1)} ms. Both are excluded from the query columns.`);
   console.log("| Algorithm | Median expanded | Median ms | Median Δ% | Mean Δ% |");
   console.log("|---|---:|---:|---:|---:|");
   for (const id of [...QUERY, "alt" as AlgoId]) {
@@ -149,9 +152,10 @@ function benchGraph(name: string, g: CsrGraph, seed: number): void {
 
 benchGraph("Directed grid 14×14", loadGrid(), 3);
 benchGraph("Chain grid 8×8 × 6 shape points", chainGrid(8, 8, 6), 5);
+benchGraph("Large chain grid 30×30 × 6 shape points", chainGrid(30, 30, 6), 4);
 benchGraph("Chicago extract", loadFixture("chicago"), 9);
 benchGraph("Rome extract", loadFixture("rome"), 9);
-benchGraph("Thunder Bay extract", loadFixture("thunder-bay"), 9);
+benchGraph("Lisbon extract", loadFixture("lisbon"), 9);
 
 function loadGrid(): CsrGraph {
   const w = 14;

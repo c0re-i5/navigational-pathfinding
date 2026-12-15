@@ -19,7 +19,7 @@ Known work this sits next to:
 
 **Relation.** This is the cheap first step inside contraction hierarchies, stopped before any real contraction of branches. The search on top is bidirectional A* with the Goldberg–Harrelson potential. It is not a hierarchy, and it has no hop limit.
 
-**Expected benefit.** Fewer heap operations, proportional to how many nodes are shape points (about 80% on the three city extracts). Little or no gain on a grid. The cost is building the core. If that build is repeated on every query and the graph is only a few hundred nodes, the build dominates and wall time gets worse even while the expansion count drops.
+**Expected benefit.** Fewer heap operations, proportional to how many nodes are shape points. Little or no gain on a plain grid. The contraction is paid once per load. On a few hundred nodes that cost used to dominate every query; on a city it is well under a second and the queries get smaller.
 
 ## 2. Bisector portals
 
@@ -73,76 +73,92 @@ Known work this sits next to:
 
 ## Measured prototype
 
-Chain Bi-A* against A* and bidirectional A*. Same harness as `npm run bench`: 24 seeded reachable pairs, gaps versus Dijkstra. Chain’s time includes building the core every query. ALT’s time does not include its preprocess; that figure is on its own line. Expansion counts are stable. The millisecond column is not, below about 1 ms.
+Chain Bi-A* against A* and bidirectional A*. Same harness as `npm run bench`: 24 seeded reachable pairs, gaps versus Dijkstra. Chain contraction and ALT landmarks are timed once per graph and left out of the query columns. Expansion counts are stable. The millisecond column is not, below about 1 ms.
 
 ### Directed grid 14×14 (196 nodes, 613 edges)
 
-No meaningful chain contraction. ALT preprocess 1.6 ms.
+No meaningful chain contraction. ALT preprocess 1.3 ms. Chain contraction 2.1 ms.
 
 | Algorithm | Median expanded | Median ms | Median Δ% | Mean Δ% |
 |---|---:|---:|---:|---:|
 | Dijkstra | 108 | 0.062 | 0.00 | 0.00 |
 | A* | 30 | 0.029 | 0.00 | 0.00 |
 | Bidirectional A* | 32 | 0.075 | 0.00 | 0.00 |
-| Chain Bi-A* | 32 | 0.880 | 0.00 | 0.00 |
+| Chain Bi-A* | 32 | 0.117 | 0.00 | 0.00 |
 | Bounded A* | 42 | 0.057 | 0.00 | 0.00 |
 | Greedy | 12 | 0.015 | 0.00 | 0.76 |
 | ALT | 15 | 0.045 | 0.00 | 0.00 |
 
 ### Chain grid, 8×8 junctions, 6 shape points (736 nodes)
 
-The synthetic case the contraction is for. ALT preprocess 2.9 ms.
+The synthetic case the contraction is for. ALT preprocess 1.4 ms. Chain contraction 2.6 ms.
 
 | Algorithm | Median expanded | Median ms | Median Δ% | Mean Δ% |
 |---|---:|---:|---:|---:|
 | Dijkstra | 532 | 0.051 | 0.00 | 0.00 |
 | A* | 109 | 0.035 | 0.00 | 0.00 |
 | Bidirectional A* | 115 | 0.172 | 0.00 | 0.00 |
-| Chain Bi-A* | 12 | 0.588 | 0.00 | 0.00 |
+| Chain Bi-A* | 10 | 0.049 | 0.00 | 0.00 |
 | Bounded A* | 147 | 0.050 | 0.00 | 0.00 |
 | Greedy | 39 | 0.018 | 0.00 | 0.78 |
 | ALT | 48 | 0.028 | 0.00 | 0.00 |
 
 ### Chicago (752 nodes, 903 directed edges, mostly one-way)
 
-ALT preprocess 0.5 ms.
+ALT preprocess 0.5 ms. Chain contraction 1.5 ms.
 
 | Algorithm | Median expanded | Median ms | Median Δ% | Mean Δ% |
 |---|---:|---:|---:|---:|
-| Dijkstra | 419 | 0.036 | 0.00 | 0.00 |
-| A* | 94 | 0.027 | 0.00 | 0.00 |
-| Bidirectional A* | 156 | 0.111 | 0.00 | 0.00 |
-| Chain Bi-A* | 26 | 0.720 | 0.00 | 0.00 |
+| Dijkstra | 419 | 0.038 | 0.00 | 0.00 |
+| A* | 94 | 0.029 | 0.00 | 0.00 |
+| Bidirectional A* | 156 | 0.085 | 0.00 | 0.00 |
+| Chain Bi-A* | 24 | 0.034 | 0.00 | 0.00 |
 | Bounded A* | 162 | 0.046 | 0.00 | 0.00 |
 | Greedy | 51 | 0.016 | 0.00 | 5.66 |
 | ALT | 54 | 0.027 | 0.00 | 0.00 |
 
 ### Rome (885 nodes, 1140 directed edges)
 
-ALT preprocess 0.5 ms.
+ALT preprocess 0.4 ms. Chain contraction 1.3 ms.
 
 | Algorithm | Median expanded | Median ms | Median Δ% | Mean Δ% |
 |---|---:|---:|---:|---:|
-| Dijkstra | 361 | 0.028 | 0.00 | 0.00 |
-| A* | 150 | 0.034 | 0.00 | 0.00 |
-| Bidirectional A* | 205 | 0.107 | 0.00 | 0.00 |
-| Chain Bi-A* | 29 | 0.760 | 0.00 | 0.00 |
+| Dijkstra | 361 | 0.030 | 0.00 | 0.00 |
+| A* | 150 | 0.036 | 0.00 | 0.00 |
+| Bidirectional A* | 205 | 0.102 | 0.00 | 0.00 |
+| Chain Bi-A* | 27 | 0.036 | 0.00 | 0.00 |
 | Bounded A* | 253 | 0.062 | 0.00 | 0.00 |
 | Greedy | 108 | 0.026 | 0.00 | 2.43 |
 | ALT | 85 | 0.031 | 0.00 | 0.00 |
 
-### Thunder Bay (998 nodes, 2113 directed edges, mostly two-way)
+### Lisbon (2,698 nodes, 3,694 directed edges)
 
-ALT preprocess 1.2 ms.
+ALT preprocess 1.4 ms. Chain contraction 5.6 ms.
 
 | Algorithm | Median expanded | Median ms | Median Δ% | Mean Δ% |
 |---|---:|---:|---:|---:|
-| Dijkstra | 457 | 0.067 | 0.00 | 0.00 |
-| A* | 112 | 0.052 | 0.00 | 0.00 |
-| Bidirectional A* | 110 | 0.212 | 0.00 | 0.00 |
-| Chain Bi-A* | 20 | 1.115 | 0.00 | 0.00 |
-| Bounded A* | 146 | 0.073 | 0.00 | 0.00 |
-| Greedy | 39 | 0.024 | 0.46 | 2.92 |
-| ALT | 85 | 0.051 | 0.00 | 0.00 |
+| Dijkstra | 1227 | 0.133 | 0.00 | 0.00 |
+| A* | 597 | 0.161 | 0.00 | 0.00 |
+| Bidirectional A* | 703 | 0.297 | 0.00 | 0.00 |
+| Chain Bi-A* | 112 | 0.123 | 0.00 | 0.00 |
+| Bounded A* | 869 | 0.231 | 0.00 | 0.00 |
+| Greedy | 216 | 0.064 | 6.53 | 13.71 |
+| ALT | 307 | 0.104 | 0.00 | 0.00 |
 
-**Reading.** Chain Bi-A* matched Dijkstra on all 120 pairs. Versus A* it expanded about 3.6× fewer nodes in Chicago, 5× fewer in Rome, and 5.6× fewer in Thunder Bay, and 9× fewer on the shape-point grid. Versus bidirectional A* the gap is similar or larger, because the Euclidean bidirectional search still settles shape points. It did not win on time anywhere in this set. On the plain grid it tied bidirectional A* on expansions (32) and was about 10× slower. Bounded A* stayed exact and did not beat A* on expansions once the sprint was included. Greedy is the fastest and the only one here with a non-zero gap.
+### Large chain grid, 30×30 junctions, 6 shape points (11,340 nodes)
+
+The case the contraction is for, at a size where the query time is not just noise. ALT preprocess 11.7 ms. Chain contraction 30.2 ms.
+
+| Algorithm | Median expanded | Median ms | Median Δ% | Mean Δ% |
+|---|---:|---:|---:|---:|
+| Dijkstra | 4006 | 0.463 | 0.00 | 0.00 |
+| A* | 774 | 0.294 | 0.00 | 0.00 |
+| Bidirectional A* | 895 | 1.200 | 0.00 | 0.00 |
+| Chain Bi-A* | 72 | 0.179 | 0.00 | 0.00 |
+| Bounded A* | 881 | 0.462 | 0.00 | 0.00 |
+| Greedy | 120 | 0.089 | 0.01 | 0.16 |
+| ALT | 339 | 0.258 | 0.00 | 0.00 |
+
+**Reading.** Chain Bi-A* matched Dijkstra on every pair in this run, including the Lisbon extract. Query time excludes the one-time contraction. On the 11,340-node grid it expanded about 10× fewer nodes than A* and was faster (0.179 ms vs 0.294 ms), and about 7× faster than bidirectional A*. On the Lisbon extract it was also faster than both (0.123 ms vs 0.161 and 0.297) with about 5× fewer expansions than A*. On the plain grid, where nothing contracts, it ties bidirectional A* on expansions (32) and is a little slower. Bounded A* stayed exact and did not beat A* on expansions once the sprint was counted.
+
+A separate load of the whole city of Chicago (56 tiles, about 40 × 47 km) took 59 s to fetch, 0.24 s to build, and 0.81 s to contract 359,603 nodes down to 60,751 junctions. One tile failed in that run. In the browser, the whole of Lisbon (9 tiles, about 154,000 nodes) loaded in 16–24 s. One 3.14 km route there: Chain Bi-A* 96 expansions in 2.9 ms, A* 738 in 2.4 ms, bidirectional A* 506 in 6.5 ms, all exact. Greedy was valid and 43% longer. At that size chain wins on expansions and roughly ties A* on time; it beats bidirectional A*.

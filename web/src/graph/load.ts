@@ -1,27 +1,8 @@
-import { buildFromOverpass, overpassQuery, type OverpassElement } from "./build.ts";
-import type { CsrGraph } from "./types.ts";
+import { overpassQuery, type OverpassElement } from "./build.ts";
+import { MAX_TILES, WARN_TILES, coverage, tileKey, type Bbox } from "./tiles.ts";
 
-export interface Bbox {
-  south: number;
-  west: number;
-  north: number;
-  east: number;
-}
-
-/** Longest side we will ask a public Overpass server to build, in kilometers. */
-export const MAX_SIDE_KM = 3.2;
-
-export interface BoxSize {
-  widthKm: number;
-  heightKm: number;
-}
-
-export function boxSize(b: Bbox): BoxSize {
-  const mid = ((b.south + b.north) / 2) * (Math.PI / 180);
-  const heightKm = Math.abs(b.north - b.south) * 111.32;
-  const widthKm = Math.abs(b.east - b.west) * 111.32 * Math.cos(mid);
-  return { widthKm, heightKm };
-}
+export type { Bbox } from "./tiles.ts";
+export { MAX_TILES, WARN_TILES, coverage, tileKey } from "./tiles.ts";
 
 export function windowAround(lat: number, lng: number, dLat: number, dLng: number): Bbox {
   return { south: lat - dLat, north: lat + dLat, west: lng - dLng, east: lng + dLng };
@@ -72,11 +53,10 @@ function endpointsFor(b: Bbox): { id: string; url: string }[] {
   return [...regional, ...GLOBAL_MIRRORS];
 }
 
-const QUERY_VERSION = "drive-v1";
+const QUERY_VERSION = "drive-v3";
 
 function cacheKey(b: Bbox): string {
-  const r = (v: number) => (Math.round(v * 1e4) / 1e4).toFixed(4);
-  return `${QUERY_VERSION}:${r(b.south)},${r(b.west)},${r(b.north)},${r(b.east)}`;
+  return `${QUERY_VERSION}:${tileKey(b)}`;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -126,16 +106,18 @@ function stripHtml(text: string): string {
   return text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 220);
 }
 
-async function queryMirror(url: string, query: string): Promise<OverpassElement[]> {
+async function queryMirror(url: string, query: string, allowEmpty: boolean): Promise<OverpassElement[]> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 22_000);
   try {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+      Accept: "application/json",
+    };
+    if (typeof window === "undefined") headers["User-Agent"] = "pathfinder-v2/0.2 (educational static demo)";
     const resp = await fetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-        Accept: "application/json",
-      },
+      headers,
       body: `data=${encodeURIComponent(query)}`,
       signal: ctrl.signal,
     });
@@ -156,61 +138,126 @@ async function queryMirror(url: string, query: string): Promise<OverpassElement[
     };
     if (data.error) throw new Error(data.error);
     if (!data.elements) throw new Error(data.remark || "Response had no elements");
-    if (data.elements.length === 0) throw new Error(data.remark || "No roads in this window");
+    if (data.elements.length === 0 && !allowEmpty) throw new Error(data.remark || "No roads in this window");
     return data.elements;
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function loadRoads(b: Bbox, onStatus: (msg: string) => void): Promise<CsrGraph> {
-  const size = boxSize(b);
-  if (size.widthKm > MAX_SIDE_KM || size.heightKm > MAX_SIDE_KM) {
-    throw new Error(
-      `This window is ${size.widthKm.toFixed(1)} × ${size.heightKm.toFixed(1)} km. Zoom in to ${MAX_SIDE_KM} km or less on the long side, or pick a city.`,
-    );
-  }
-  if (size.widthKm < 0.05 || size.heightKm < 0.05) {
+export interface TileFetch {
+  box: Bbox;
+  elements: OverpassElement[];
+  fromCache: boolean;
+  ok: boolean;
+}
+
+/**
+ * Fetch every grid tile that intersects `box`. Tiles already cached are free.
+ * `limit` concurrent requests. Empty tiles are kept (a lake has no roads).
+ * A tile that fails every mirror is reported; successful tiles stay cached.
+ */
+export function assertCoverage(box: Bbox): ReturnType<typeof coverage> {
+  const plan = coverage(box);
+  if (plan.tiles.length === 0 || plan.widthKm < 0.05 || plan.heightKm < 0.05) {
     throw new Error("This window is too small to contain a road network. Zoom out a little.");
   }
+  if (plan.tiles.length > MAX_TILES) {
+    throw new Error(
+      `This is ${plan.widthKm.toFixed(0)} × ${plan.heightKm.toFixed(0)} km, ${plan.tiles.length} tiles. The cap is ${MAX_TILES} tiles, enough for a large city. Zoom in.`,
+    );
+  }
+  return plan;
+}
 
-  const key = cacheKey(b);
-  onStatus("Checking the local road cache…");
-  const cached = await cacheGet(key);
-  if (cached) {
-    onStatus(`Cached extract, ${cached.length.toLocaleString()} ways. Building the graph…`);
-    const g = buildFromOverpass(cached);
-    if (g.fwdTo.length === 0) throw new Error("Cached extract had no drivable roads. Try another area.");
-    return g;
+export async function fetchTiles(
+  box: Bbox,
+  onStatus: (msg: string) => void,
+  concurrency = 3,
+  skip?: ReadonlySet<string>,
+): Promise<{ tiles: TileFetch[]; failed: string[]; plan: ReturnType<typeof coverage> }> {
+  const plan = assertCoverage(box);
+  const wanted = plan.tiles.filter((tile) => !skip?.has(tileKey(tile)));
+  const warn =
+    plan.tiles.length >= WARN_TILES
+      ? `${plan.widthKm.toFixed(0)} × ${plan.heightKm.toFixed(0)} km, ${plan.tiles.length} tiles. `
+      : "";
+  onStatus(`${warn}${wanted.length ? "Checking the road cache…" : "Tiles already loaded."}`);
+
+  const tiles: TileFetch[] = new Array(wanted.length);
+  let done = 0;
+  let cursor = 0;
+
+  const runOne = async (index: number): Promise<void> => {
+    const tile = wanted[index];
+    const key = cacheKey(tile);
+    const cached = await cacheGet(key);
+    if (cached) {
+      tiles[index] = { box: tile, elements: cached, fromCache: true, ok: true };
+    } else {
+      const fetched = await fetchTile(tile, (msg) => onStatus(`${warn}Tile ${done + 1}/${wanted.length}. ${msg}`));
+      if (fetched.ok) {
+        await cachePut(key, fetched.elements);
+        tiles[index] = { box: tile, elements: fetched.elements, fromCache: false, ok: true };
+      } else {
+        tiles[index] = { box: tile, elements: [], fromCache: false, ok: false };
+      }
+    }
+    done++;
+    const ways = tiles[index].elements.length;
+    onStatus(
+      `${warn}Tile ${done}/${wanted.length}${tiles[index].fromCache ? " cached" : ""}, ${ways.toLocaleString()} ways.`,
+    );
+  };
+
+  async function worker(): Promise<void> {
+    while (cursor < wanted.length) {
+      const index = cursor++;
+      await runOne(index);
+    }
   }
 
-  const query = overpassQuery(b.south, b.west, b.north, b.east);
-  const mirrors = endpointsFor(b);
+  const n = Math.min(concurrency, wanted.length);
+  await Promise.all(Array.from({ length: n }, () => worker()));
+  for (let index = 0; index < tiles.length; index++) {
+    if (tiles[index]?.ok) continue;
+    const tile = wanted[index];
+    onStatus(`${warn}Retrying a failed tile…`);
+    const fetched = await fetchTile(tile, (msg) => onStatus(`${warn}Retry. ${msg}`));
+    if (!fetched.ok) continue;
+    await cachePut(cacheKey(tile), fetched.elements);
+    tiles[index] = { box: tile, elements: fetched.elements, fromCache: false, ok: true };
+  }
+  const remaining = tiles.filter((tile) => !tile.ok).length;
+  return { tiles, failed: remaining ? [`${remaining} tile${remaining === 1 ? "" : "s"} failed after a retry`] : [], plan };
+}
+
+async function fetchTile(tile: Bbox, onStatus: (msg: string) => void): Promise<{ ok: true; elements: OverpassElement[] } | { ok: false; error: string }> {
+  const query = overpassQuery(tile.south, tile.west, tile.north, tile.east);
+  const mirrors = endpointsFor(tile);
   const errors: string[] = [];
   for (let i = 0; i < mirrors.length; i++) {
     const mirror = mirrors[i];
-    onStatus(`Loading roads from ${mirror.id} (${i + 1}/${mirrors.length})…`);
+    onStatus(`${mirror.id} (${i + 1}/${mirrors.length})…`);
     try {
-      const elements = await queryMirror(mirror.url, query);
-      onStatus(`${mirror.id} returned ${elements.length.toLocaleString()} ways. Saving and building…`);
-      await cachePut(key, elements);
-      const g = buildFromOverpass(elements);
-      if (g.fwdTo.length === 0) throw new Error("No drivable roads in this window");
-      return g;
+      const elements = await queryMirror(mirror.url, query, true);
+      return { ok: true, elements };
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       const short = reason.includes("abort") ? "timed out" : reason;
       errors.push(`${mirror.id}: ${short}`);
-      onStatus(`${mirror.id} failed (${short}). Trying the next mirror…`);
+      onStatus(`${mirror.id} failed (${short}).`);
     }
   }
-  throw new Error(`Every Overpass mirror failed. ${errors.join(" · ")}`);
+  return { ok: false, error: errors.join("; ") };
 }
 
 export interface GeocodeHit {
   label: string;
   lat: number;
   lng: number;
+  /** Nominatim order: south, north, west, east. */
+  box: Bbox | null;
 }
 
 let lastGeocode = 0;
@@ -232,10 +279,17 @@ export async function searchCity(query: string): Promise<GeocodeHit[]> {
   const resp = await fetch(url, { headers: { Accept: "application/json" } });
   if (resp.status === 429) throw new Error("Nominatim asked us to slow down. Wait a moment and search again.");
   if (!resp.ok) throw new Error(`Nominatim HTTP ${resp.status}`);
-  const data = (await resp.json()) as { display_name?: string; lat?: string; lon?: string }[];
+  const data = (await resp.json()) as { display_name?: string; lat?: string; lon?: string; boundingbox?: string[] }[];
   const hits = data
     .filter((d) => d.lat && d.lon && d.display_name)
-    .map((d) => ({ label: d.display_name as string, lat: Number(d.lat), lng: Number(d.lon) }));
+    .map((d) => {
+      const b = d.boundingbox;
+      const box =
+        b && b.length === 4
+          ? { south: Number(b[0]), north: Number(b[1]), west: Number(b[2]), east: Number(b[3]) }
+          : null;
+      return { label: d.display_name as string, lat: Number(d.lat), lng: Number(d.lon), box };
+    });
   geocodeCache.set(q.toLowerCase(), hits);
   return hits;
 }

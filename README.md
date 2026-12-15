@@ -17,8 +17,8 @@ Open `http://localhost:5173`. `npm run bench` prints the expansion and timing ta
 
 ## What you can do
 
-- Search a city (Nominatim) or use Chicago, Rome, or Thunder Bay. A search loads a window around the result, not the entire municipal boundary.
-- **Load view** fetches the roads currently on screen, if the long side is at most 3.2 km.
+- Search a city (Nominatim) or use Chicago, Rome, or Lisbon. A city button loads that municipality, tiled so a single Overpass call is never asked to build the whole thing.
+- **Load view** fetches the roads currently on screen. **Load more** adds the area you have panned to, or one more ring of tiles if the view is already loaded. The loader stops at 180 tiles, which is larger than Chicago or Rome.
 - Click once for the start and again for the goal. The click snaps to the nearest loaded intersection within 80 m.
 - Pick algorithms and press **Race**. The search runs in a Web Worker. The map plays the expansions back on one canvas.
 - Pause, step, and the speed slider control playback only. The table is the measured run, not the animation.
@@ -43,29 +43,45 @@ Backward searches walk the reversed graph. A one-way street is not legal in the 
 | ALT | Yes | A* with four farthest landmarks. The heuristic is the best triangle lower bound from distances to and from those landmarks. Landmark construction is once per load (and once per set of closures). |
 | Bounded A* | Yes | A forward greedy search builds a feasible ceiling. A* then ignores any node that cannot beat it. If the pruned search finds nothing better, the greedy route is kept, and it is a real directed path. |
 | Corridor A* | No | A* inside a band around that greedy route. The band can cut off the shortest path. |
-| Chain Bi-A* | Yes | Experimental. Degree-2 chains are contracted, then bidirectional A* runs on the junctions and the path is unpacked. See `docs/NOVEL_IDEAS.md`. |
+| Chain Bi-A* | Yes | Experimental. Degree-2 chains are contracted once when the roads load, then each query is bidirectional A* on the junctions. See `docs/NOVEL_IDEAS.md`. |
 
-Every finished route is checked against Dijkstra: the path has to be a walk on forward edges, and the table shows the percent gap to the optimal length. `web/test/harness.test.ts` runs the same check on a directed grid and on saved extracts of Chicago, Rome, and Thunder Bay, all of which contain one-way streets.
+Every finished route is checked against Dijkstra: the path has to be a walk on forward edges, and the table shows the percent gap to the optimal length. `web/test/harness.test.ts` runs the same check on a directed grid and on saved extracts of Chicago, Rome, and Lisbon, all of which contain one-way streets. It also checks that a city-sized window splits into a stable tile grid and that two tiles sharing a border merge into one graph.
+
+## How big an area loads
+
+The previous limit was a hard 3.2 km side. That is what made a city impossible. A single Overpass call also fails on a whole municipality, by timeout or by response size. Drawing every edge on the main thread would hitch after that, but it was not the wall you hit.
+
+v2 splits the request into 0.06° tiles (about 6.7 km north–south), fetches three at a time, caches each tile in IndexedDB, and builds the graph in a worker. Above 8 tiles the status line warns and continues. At 180 tiles it stops. Chicago’s boundary is 56 tiles and Rome’s is 108, so both fit.
+
+Measured with that loader:
+
+| Area | Tiles | Fetch | Build | Chain contraction | Graph |
+|---|---:|---:|---:|---:|---|
+| Chicago city boundary | 56 | 59 s | 0.24 s | 0.81 s | 359,603 nodes, 656,545 edges, 60,751 junctions, about 40 × 47 km |
+| Lisbon city boundary, in the browser | 9 | 16–24 s | included | 0.25–0.30 s | about 154,000 nodes, 240,000 edges, 30,000 junctions, 16 × 20 km |
+
+One Chicago tile failed in that timed run after every mirror returned an error. The loader now retries a failed tile once. A later load of the same city is served from IndexedDB.
+
+On the Lisbon graph a 3.14 km route was exact for every optimal algorithm. Chain Bi-A* expanded 96 nodes in 2.9 ms, A* 738 in 2.4 ms, bidirectional A* 506 in 6.5 ms. Greedy was valid and 43% longer.
 
 ## Benchmark
 
-One seeded run of `npm run bench`, 24 reachable pairs per graph. Wall-clock figures under a millisecond move around between runs; expansion counts do not. Chain Bi-A* times include rebuilding the contracted graph on every query. ALT’s query column does not include landmark construction; that cost is the preprocess line under each graph.
+One seeded run of `npm run bench`, 24 reachable pairs per graph. Chain contraction and ALT landmarks are timed once and left out of the query column. Sub-millisecond times move between runs. Chain Bi-A* matched Dijkstra on every pair.
 
-Chain Bi-A* is exact on every pair below (mean gap 0). It expands fewer nodes than A* and bidirectional A* on the road graphs, and it is slower, because contraction costs more than the smaller search saves at this size. On a plain grid, where there is nothing to contract, it matches bidirectional A* on expansions and loses on time.
+| Graph | A* expanded / ms | Bidirectional A* expanded / ms | Chain Bi-A* expanded / ms | Chain prep |
+|---|---:|---:|---:|---:|
+| Directed grid 14×14 (196 nodes) | 30 / 0.030 | 32 / 0.074 | 32 / 0.117 | 2.1 ms |
+| Chain grid, 6 shape points (736 nodes) | 109 / 0.034 | 115 / 0.150 | 10 / 0.049 | 2.6 ms |
+| Large chain grid 30×30 (11,340 nodes) | 774 / 0.294 | 895 / 1.200 | 72 / 0.179 | 30 ms |
+| Chicago extract (752 nodes) | 94 / 0.029 | 156 / 0.085 | 24 / 0.034 | 1.5 ms |
+| Rome extract (885 nodes) | 150 / 0.036 | 205 / 0.102 | 27 / 0.036 | 1.3 ms |
+| Lisbon extract (2,698 nodes) | 597 / 0.161 | 703 / 0.297 | 112 / 0.123 | 5.6 ms |
 
-| Graph | A* expanded / ms | Bi-A* expanded / ms | Chain Bi-A* expanded / ms |
-|---|---:|---:|---:|
-| Directed grid 14×14 (196 nodes) | 30 / 0.029 | 32 / 0.075 | 32 / 0.880 |
-| Chain grid, 6 shape points (736 nodes) | 109 / 0.035 | 115 / 0.172 | 12 / 0.588 |
-| Chicago extract (752 nodes, mostly one-way) | 94 / 0.027 | 156 / 0.111 | 26 / 0.720 |
-| Rome extract (885 nodes) | 150 / 0.034 | 205 / 0.107 | 29 / 0.760 |
-| Thunder Bay extract (998 nodes, mostly two-way) | 112 / 0.052 | 110 / 0.212 | 20 / 1.115 |
-
-Greedy is often exact on these pairs and sometimes not. Mean gap versus Dijkstra: 0.76% on the grid, 5.66% Chicago, 2.43% Rome, 2.92% Thunder Bay. Bounded A* stays exact, and on these graphs it expands more nodes than plain A* because the greedy sprint is counted and the ceiling does not remove enough of the search to pay for it. The full table is in `docs/NOVEL_IDEAS.md`.
+On the 11,340-node grid, a chain query is faster than A* and about 7× faster than bidirectional A* after the 30 ms contraction. On the small Chicago extract it ties A* on time and still expands about 4× fewer nodes. Greedy mean gap versus Dijkstra: 0.76% on the small grid, 5.66% Chicago, 2.43% Rome, 13.71% Lisbon. The full table is in `docs/NOVEL_IDEAS.md`.
 
 ## Data and attribution
 
-Road geometry and tags are from OpenStreetMap, © OpenStreetMap contributors, [ODbL](https://opendatacommons.org/licenses/odbl/). The app requests a drivable subset (motorway down through residential and living street, including links) through public Overpass instances, in this order: the [Dresel](https://ovp.dresel.systems/) continent extract for the window, VK Maps (`maps.mail.ru` and `maps.vk.com`), [private.coffee](https://overpass.private.coffee/), the older kumi host, and the FOSSGIS instance last. Those servers are best-effort. FOSSGIS in particular asks apps not to use it as a general road API; it is only a last resort. Queries are limited to a 3.2 km window and a 25 s / 16 MB Overpass cap.
+Road geometry and tags are from OpenStreetMap, © OpenStreetMap contributors, [ODbL](https://opendatacommons.org/licenses/odbl/). The app requests a drivable subset (motorway down through residential and living street, including links) through public Overpass instances, in this order: the [Dresel](https://ovp.dresel.systems/) continent extract for the window, VK Maps (`maps.mail.ru` and `maps.vk.com`), [private.coffee](https://overpass.private.coffee/), the older kumi host, and the FOSSGIS instance last. Those servers are best-effort. FOSSGIS in particular asks apps not to use it as a general road API; it is only a last resort. Each tile is one query with a 30 s / 32 MB cap. The drivable highway filter omits service roads and footways.
 
 The basemap is the [OpenFreeMap](https://openfreemap.org/) dark vector style, drawn with [MapLibre GL](https://maplibre.org/). Place search uses the public [Nominatim](https://nominatim.openstreetmap.org/) service: one request at a time, no per-keystroke traffic, results cached in the tab. Their [usage policy](https://operations.osmfoundation.org/policies/nominatim/) applies.
 
