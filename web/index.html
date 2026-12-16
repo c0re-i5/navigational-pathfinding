@@ -29,11 +29,15 @@
         <section>
           <h2>Roads</h2>
           <p id="graph-stat" class="stat">No network loaded</p>
-          <div id="recent" class="recent" hidden></div>
+          <div id="recent" class="recent" hidden>
+            <button type="button" id="recent-toggle" aria-expanded="false" aria-controls="recent-list"></button>
+            <div id="recent-list" class="recent-list" hidden></div>
+          </div>
           <div class="row">
             <button type="button" id="load-view">Load view</button>
             <button type="button" id="load-more">Load more</button>
             <button type="button" id="mode" aria-pressed="false">Close roads</button>
+            <button type="button" id="clear-roads" disabled>Clear loaded roads</button>
           </div>
         </section>
         <section>

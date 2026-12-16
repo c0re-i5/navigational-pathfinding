@@ -171,8 +171,54 @@ h2 {
 
 body.panel-hidden #panel { display: none; }
 
-.recent { display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0 0 0.55rem; }
-.recent button { text-transform: none; letter-spacing: 0; font-size: 0.72rem; }
+.recent { position: relative; margin: 0 0 0.55rem; }
+
+#recent-toggle {
+  width: 100%;
+  text-align: left;
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+#recent-toggle:hover { color: #000; }
+
+.recent-list {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  max-height: 11rem;
+  overflow-y: auto;
+  background: #000;
+  border: 1px solid var(--line-strong);
+}
+
+.recent-item {
+  display: flex;
+  border-top: 1px solid var(--line);
+}
+
+.recent-item:first-child { border-top: 0; }
+
+.recent-item button {
+  border: 0;
+  text-align: left;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.78rem;
+}
+
+.recent-item .recent-load {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-item .recent-remove { flex: none; color: var(--muted); padding: 0.28rem 0.6rem; }
+.recent-item .recent-remove:hover { color: #000; }
 
 .keep {
   display: flex;

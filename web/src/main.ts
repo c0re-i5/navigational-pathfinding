@@ -55,6 +55,8 @@ let worker: Worker | null = null;
 let loading = false;
 let loadedBox: Bbox | null = null;
 let loadedTiles = new Set<string>();
+/** Bumped by Clear loaded roads so a load still in flight cannot bring the old roads back. */
+let loadEpoch = 0;
 let junctions = 0;
 let placeName = "";
 let runToken = 0;
@@ -276,10 +278,15 @@ async function loadBox(box: Bbox, label: string, expand: boolean, opts?: { fit?:
     return;
   }
   loading = true;
+  syncRoadsButtons();
+  const epoch = loadEpoch;
   const started = performance.now();
   try {
     const target = expand && loadedBox ? unionBox(loadedBox, box) : box;
-    const { tiles, failed, plan } = await fetchTiles(target, say, 3, expand ? loadedTiles : undefined);
+    const { tiles, failed, plan } = await fetchTiles(target, (msg) => {
+      if (epoch === loadEpoch) say(msg);
+    }, 3, expand ? loadedTiles : undefined);
+    if (epoch !== loadEpoch) return;
     if (!expand) {
       await rpc({ type: "reset" });
       loadedTiles = new Set();
@@ -291,6 +298,7 @@ async function loadBox(box: Bbox, label: string, expand: boolean, opts?: { fit?:
       loadedTiles.add(tileKey(tile.box));
       if (!tile.elements.length) continue;
       await rpc({ type: "add", elements: tile.elements });
+      if (epoch !== loadEpoch) return;
       added++;
     }
     if (!expand) {
@@ -301,6 +309,7 @@ async function loadBox(box: Bbox, label: string, expand: boolean, opts?: { fit?:
     graphId++;
     say(`${label}: building the graph in the worker…`);
     const ready = await rpc({ type: "finish", graphId });
+    if (epoch !== loadEpoch) return;
     if (!ready.graph || ready.graph.fwdTo.length === 0) {
       throw new Error(failed.length ? `No roads. ${failed[0]}` : "No drivable roads in this area.");
     }
@@ -333,13 +342,15 @@ async function loadBox(box: Bbox, label: string, expand: boolean, opts?: { fit?:
         { padding: 36, duration: 700 },
       );
     }
-    void adoptPlace(label, loadedBox);
+    void adoptPlace(label, loadedBox, epoch);
     syncOverlay(true);
     writeHash();
   } catch (err) {
-    say(err instanceof Error ? err.message : String(err));
+    if (epoch === loadEpoch) say(err instanceof Error ? err.message : String(err));
   } finally {
-    loading = false;
+    // A clear during this load may already have started a newer load; leave its flag alone.
+    if (epoch === loadEpoch) loading = false;
+    syncRoadsButtons();
   }
 }
 
@@ -371,18 +382,19 @@ function commitHash(): void {
   if (location.hash !== next) history.replaceState(null, "", next);
 }
 
-async function adoptPlace(label: string, box: Bbox): Promise<void> {
+async function adoptPlace(label: string, box: Bbox, epoch = loadEpoch): Promise<void> {
   const generic = label === "Current view" || label === "Around here" || label === "Saved view" || !label;
   let name = label;
   if (generic) {
     try {
       const found = await reversePlace((box.south + box.north) / 2, (box.west + box.east) / 2);
-      if (!found) return;
+      if (!found || epoch !== loadEpoch) return;
       name = found;
     } catch {
       return;
     }
   }
+  if (epoch !== loadEpoch) return;
   setPlace(name);
   rememberRecent(name, box);
 }
@@ -413,19 +425,88 @@ function rememberRecent(name: string, box: Bbox): void {
   renderRecent();
 }
 
+let recentOpen = false;
+
 function renderRecent(): void {
   const host = document.querySelector<HTMLElement>("#recent")!;
+  const toggle = document.querySelector<HTMLButtonElement>("#recent-toggle")!;
+  const listEl = document.querySelector<HTMLElement>("#recent-list")!;
   const list = readRecent();
-  host.replaceChildren();
   host.hidden = list.length === 0;
+  if (!list.length) recentOpen = false;
+  toggle.textContent = `${list.length} recent ${list.length === 1 ? "place" : "places"} ${recentOpen ? "▴" : "▾"}`;
+  toggle.setAttribute("aria-expanded", recentOpen ? "true" : "false");
+  listEl.hidden = !recentOpen;
+  listEl.replaceChildren();
   for (const item of list) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = item.name;
-    button.addEventListener("click", () => {
+    const row = document.createElement("div");
+    row.className = "recent-item";
+    const load = document.createElement("button");
+    load.type = "button";
+    load.className = "recent-load";
+    load.textContent = item.name;
+    load.title = item.name;
+    load.addEventListener("click", () => {
+      recentOpen = false;
+      renderRecent();
       void loadBox(item.box, item.name, false);
     });
-    host.append(button);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "recent-remove";
+    remove.textContent = "×";
+    remove.title = `Remove ${item.name} from recent places`;
+    remove.setAttribute("aria-label", remove.title);
+    remove.addEventListener("click", (ev) => {
+      ev.stopPropagation(); // the row is re-rendered away, so the outside-click check would miss it
+      try {
+        localStorage.setItem("pathfinder-recent", JSON.stringify(readRecent().filter((other) => other.name !== item.name)));
+      } catch {
+        /* ignore */
+      }
+      renderRecent();
+    });
+    row.append(load, remove);
+    listEl.append(row);
+  }
+}
+
+function syncRoadsButtons(): void {
+  const clear = document.querySelector<HTMLButtonElement>("#clear-roads");
+  if (clear) clear.disabled = !graph && !loadedBox && !loading;
+}
+
+/** Drop every loaded road, area, pin, closure and result, in memory, in the worker and on the map. */
+async function clearLoadedRoads(): Promise<void> {
+  loadEpoch++;
+  loading = false;
+  cancelSearch();
+  graph = null;
+  blocked = null;
+  loadedBox = null;
+  loadedTiles = new Set();
+  junctions = 0;
+  startNode = null;
+  goalNode = null;
+  place = "start";
+  refCost = null;
+  closureMode = false;
+  modeBtn.setAttribute("aria-pressed", "false");
+  modeBtn.textContent = "Close roads";
+  hitsEl.hidden = true;
+  hitsEl.replaceChildren();
+  clearResults();
+  setPlace("");
+  graphStat.textContent = "No network loaded";
+  showRunHint(false);
+  syncOverlay(true);
+  syncRoadsButtons();
+  writeHash();
+  say("Loaded roads cleared. Search a city or load the roads in view.");
+  try {
+    await rpc({ type: "reset" });
+  } catch {
+    /* worker will be reset again by the next load */
   }
 }
 
@@ -696,6 +777,19 @@ window.addEventListener("keydown", (ev) => {
 });
 
 document.querySelector("#new-run")!.addEventListener("click", () => newRun());
+document.querySelector("#clear-roads")!.addEventListener("click", () => {
+  void clearLoadedRoads();
+});
+document.querySelector("#recent-toggle")!.addEventListener("click", () => {
+  recentOpen = !recentOpen;
+  renderRecent();
+});
+document.addEventListener("click", (ev) => {
+  if (!recentOpen) return;
+  if ((ev.target as HTMLElement).closest("#recent")) return;
+  recentOpen = false;
+  renderRecent();
+});
 document.querySelector("#clear-results")!.addEventListener("click", () => {
   clearResults();
   say("Results cleared. Pins and roads are unchanged.");
@@ -721,5 +815,6 @@ map.on("moveend", () => writeHash());
 renderAlgos();
 renderPresets();
 renderRecent();
+syncRoadsButtons();
 requestAnimationFrame(tick);
 void restoreHash();
