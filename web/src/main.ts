@@ -810,6 +810,40 @@ document.querySelector<HTMLInputElement>("#fade")!.addEventListener("input", (ev
   syncOverlay(true);
 });
 
+// Results panel: collapse to its header, and drag the top-left grip to resize.
+const resultsPanel = document.querySelector<HTMLElement>("#results-panel")!;
+const resultsToggle = document.querySelector<HTMLButtonElement>("#results-toggle")!;
+resultsToggle.addEventListener("click", () => {
+  const collapsed = resultsPanel.classList.toggle("collapsed");
+  resultsToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  resultsToggle.textContent = collapsed ? "Expand" : "Collapse";
+});
+const resultsGrip = document.querySelector<HTMLElement>("#results-grip")!;
+resultsGrip.addEventListener("pointerdown", (ev) => {
+  ev.preventDefault();
+  const rect = resultsPanel.getBoundingClientRect();
+  const stage = document.querySelector<HTMLElement>("#stage")!.getBoundingClientRect();
+  const startX = ev.clientX;
+  const startY = ev.clientY;
+  resultsGrip.setPointerCapture(ev.pointerId);
+  const move = (e: PointerEvent): void => {
+    const maxW = rect.right - stage.left - 12;
+    const maxH = rect.bottom - stage.top - 72;
+    const w = Math.min(maxW, Math.max(300, rect.width + startX - e.clientX));
+    const h = Math.min(maxH, Math.max(120, rect.height + startY - e.clientY));
+    resultsPanel.style.width = `${Math.round(w)}px`;
+    resultsPanel.style.height = `${Math.round(h)}px`;
+  };
+  const up = (): void => {
+    resultsGrip.removeEventListener("pointermove", move);
+    resultsGrip.removeEventListener("pointerup", up);
+    resultsGrip.removeEventListener("pointercancel", up);
+  };
+  resultsGrip.addEventListener("pointermove", move);
+  resultsGrip.addEventListener("pointerup", up);
+  resultsGrip.addEventListener("pointercancel", up);
+});
+
 map.on("moveend", () => writeHash());
 
 renderAlgos();

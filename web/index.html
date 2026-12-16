@@ -24,6 +24,31 @@
         <div id="hud">
           <p id="place-name">No place loaded</p>
         </div>
+        <section id="results-panel">
+          <div id="results-grip" title="Drag to resize" aria-hidden="true"></div>
+          <div class="results-head">
+            <h2>Results</h2>
+            <button type="button" id="results-toggle" aria-expanded="true" aria-controls="results-body">Collapse</button>
+          </div>
+          <div id="results-body">
+            <p id="result-meta" class="stat">No place</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Algorithm</th>
+                    <th>Expanded</th>
+                    <th>ms</th>
+                    <th>Length</th>
+                    <th>Δ%</th>
+                    <th>Valid</th>
+                  </tr>
+                </thead>
+                <tbody id="rows"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
       </div>
       <aside id="panel">
         <section>
@@ -68,25 +93,6 @@
           </label>
           <p id="run-hint" class="hint" hidden>Click the map to set the start. Esc starts a new run.</p>
           <p class="hint">Load more grows the area by the view, or by one ring if the view is already loaded. Space pauses. Dijkstra is the reference for Δ%.</p>
-        </section>
-        <section class="grow">
-          <h2>Results</h2>
-          <p id="result-meta" class="stat">No place</p>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Algorithm</th>
-                  <th>Expanded</th>
-                  <th>ms</th>
-                  <th>Length</th>
-                  <th>Δ%</th>
-                  <th>Valid</th>
-                </tr>
-              </thead>
-              <tbody id="rows"></tbody>
-            </table>
-          </div>
         </section>
       </aside>
     </div>
