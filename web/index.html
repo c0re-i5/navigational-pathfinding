@@ -94,6 +94,33 @@
           <p id="run-hint" class="hint" hidden>Click the map to set the start. Esc starts a new run.</p>
           <p class="hint">Load more grows the area by the view, or by one ring if the view is already loaded. Space pauses. Dijkstra is the reference for Δ%.</p>
         </section>
+        <section id="lab">
+          <h2>Lab · experimental</h2>
+          <div class="row">
+            <button type="button" id="lab-rsp" aria-pressed="false">Free energy</button>
+            <button type="button" id="lab-hom" aria-pressed="false">Route classes</button>
+            <button type="button" id="lab-curv" aria-pressed="false">Curvature</button>
+          </div>
+          <label class="speed" title="Temperature as a fraction of the shortest length. Near 0 is the shortest route; higher spreads traffic over the corridor.">
+            <span>T</span>
+            <input id="lab-t" type="range" min="0" max="100" value="43" />
+            <span id="lab-t-read" class="num"></span>
+          </label>
+          <label class="speed">
+            <span>Classes</span>
+            <input id="lab-k" type="range" min="2" max="5" value="4" />
+            <span id="lab-k-read" class="num">4</span>
+          </label>
+          <div class="row lab-row">
+            <button type="button" id="lab-place" aria-pressed="false">Place holes</button>
+            <button type="button" id="lab-clear-holes">Clear holes</button>
+            <button type="button" id="lab-off">Lab off</button>
+          </div>
+          <label class="keep"><input id="lab-auto" type="checkbox" checked /> Find empty areas (parks, water) as holes</label>
+          <label class="keep"><input id="lab-closure-holes" type="checkbox" /> Treat road closures as holes</label>
+          <div id="lab-out" class="stat lab-out"></div>
+          <p class="hint">Free energy: the bright web is the expected flow of a random-walk driver who prefers short paths with strength 1/T; thin pink lines are sampled routes, white is the most probable one. Route classes: the fastest route in each different way of passing the holes. Curvature: Forman–Ricci F per street; red is negative (tree-like, bottleneck), grey flat (grid), cyan positive (dense triangles). Lab runs on the loaded roads and both pins.</p>
+        </section>
       </aside>
     </div>
     <footer>

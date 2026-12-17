@@ -2,6 +2,36 @@ import { haversine } from "../graph/haversine.ts";
 import { havNodes, type CsrGraph } from "../graph/types.ts";
 import { MinHeap } from "./heap.ts";
 import { findEdge, validatePath } from "./validate.ts";
+import { buildCh, queryCh, type ChIndex, type ChOrder } from "../lab/ch.ts";
+
+const chCache = new WeakMap<CsrGraph, Map<string, ChIndex>>();
+
+function blockedKey(blocked: Uint8Array | null): string {
+  if (!blocked) return "0";
+  let n = 0;
+  let h = 0;
+  for (let i = 0; i < blocked.length; i++) {
+    if (!blocked[i]) continue;
+    n++;
+    h = (Math.imul(h, 33) + i) >>> 0;
+  }
+  return `${n}:${h}`;
+}
+
+/** Contraction hierarchy for this graph, order and closure set, built once and cached. */
+export function chFor(g: CsrGraph, order: ChOrder, blocked: Uint8Array | null): { ch: ChIndex; built: boolean } {
+  let byKey = chCache.get(g);
+  if (!byKey) {
+    byKey = new Map();
+    chCache.set(g, byKey);
+  }
+  const key = `${order}:${blockedKey(blocked)}`;
+  const hit = byKey.get(key);
+  if (hit) return { ch: hit, built: false };
+  const ch = buildCh(g, order, blocked);
+  byKey.set(key, ch);
+  return { ch, built: true };
+}
 
 export type AlgoId =
   | "dijkstra"
@@ -13,7 +43,10 @@ export type AlgoId =
   | "alt"
   | "bounded"
   | "corridor"
-  | "chain";
+  | "chain"
+  | "ch-ed"
+  | "ch-curv"
+  | "ch-hybrid";
 
 export interface AlgoSpec {
   id: AlgoId;
@@ -105,6 +138,30 @@ export const ALGORITHMS: AlgoSpec[] = [
     experimental: true,
     color: "#f472b6",
     summary: "Experimental. Contracts degree-2 road chains, then runs bidirectional A* on the junctions.",
+  },
+  {
+    id: "ch-ed",
+    name: "CH · edge difference",
+    optimal: true,
+    experimental: true,
+    color: "#e879f9",
+    summary: "Lab. Contraction hierarchy built for this load with the standard edge-difference order. Query is bidirectional upward Dijkstra; build time is shown as preprocessing.",
+  },
+  {
+    id: "ch-curv",
+    name: "CH · curvature order",
+    optimal: true,
+    experimental: true,
+    color: "#2dd4bf",
+    summary: "Lab. Same hierarchy and query. Shape points are contracted first, then junctions in order of Forman–Ricci curvature: positive (blocks, grids) first, negative (bottlenecks, hubs) last. Slow on big loads: on a 155k-node Lisbon extract it took 134 s to build and made 2.2× the shortcuts of edge difference (docs/LAB.md).",
+  },
+  {
+    id: "ch-hybrid",
+    name: "CH · ED + curvature",
+    optimal: true,
+    experimental: true,
+    color: "#facc15",
+    summary: "Lab. Edge-difference priority minus the node's Forman–Ricci curvature, lazily updated.",
   },
 ];
 
@@ -1159,6 +1216,21 @@ export function runAlgorithm(
     const h = (node: number) => altHeuristic(alt, g, node, goal);
     const part = bestFirst(g, start, goal, blocked, "astar", INF, null, h, record);
     return finish(id, true, g, start, goal, part, blocked, performance.now() - t1, prep);
+  }
+
+  if (id === "ch-ed" || id === "ch-curv" || id === "ch-hybrid") {
+    const order: ChOrder = id === "ch-ed" ? "edge-difference" : id === "ch-curv" ? "curvature" : "hybrid";
+    const { ch, built } = chFor(g, order, hasBlocked(blocked) ? blocked : null);
+    const t1 = performance.now();
+    const q = queryCh(ch, start, goal, record);
+    const part: PartialResult = {
+      found: q.found,
+      path: q.path,
+      explored: q.settled,
+      order: q.order,
+      note: `${ch.shortcuts.toLocaleString()} shortcuts`,
+    };
+    return finish(id, true, g, start, goal, part, blocked, performance.now() - t1, built ? ch.prepMs : 0);
   }
 
   let part: PartialResult;
