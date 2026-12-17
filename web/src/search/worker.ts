@@ -2,6 +2,10 @@
 import { GraphBuilder, type OverpassElement } from "../graph/build.ts";
 import type { CsrGraph } from "../graph/types.ts";
 import { buildAlt, prepareChain, runAlgorithm, type AlgoId, type AltData, type ChainIndex } from "./algorithms.ts";
+import { freeEnergyRoute } from "../lab/rsp.ts";
+import { autoObstacles, crossTable, homotopyRoutes, pathSignature, type Obstacle } from "../lab/homotopy.ts";
+import { overlap, penaltyAlternatives, setStats } from "../lab/alternatives.ts";
+import { formanCurvature } from "../lab/curvature.ts";
 
 let builder = new GraphBuilder();
 let graph: CsrGraph | null = null;
@@ -21,6 +25,12 @@ interface Envelope {
   blocked?: Uint8Array | null;
   graphId?: number;
   blockKey?: string;
+  T?: number;
+  rho?: number;
+  samples?: number;
+  K?: number;
+  obstacles?: Obstacle[];
+  auto?: boolean;
 }
 
 self.onmessage = (ev: MessageEvent<Envelope>) => {
@@ -33,6 +43,14 @@ self.onmessage = (ev: MessageEvent<Envelope>) => {
     }
     if (msg.type === "run") {
       void runSearch(msg);
+      return;
+    }
+    if (msg.type === "lab-rsp" || msg.type === "lab-homotopy" || msg.type === "lab-curvature") {
+      if (!graph || msg.graphId !== graphId) {
+        self.postMessage({ id: msg.id, type: "error", message: "The road graph is not in the worker yet." });
+        return;
+      }
+      self.postMessage({ id: msg.id, type: msg.type, lab: runLab(graph, msg) });
       return;
     }
     if (msg.type === "reset") {
@@ -112,4 +130,37 @@ async function runSearch(msg: Envelope): Promise<void> {
   } catch (err) {
     self.postMessage({ id: msg.id, type: "error", message: err instanceof Error ? err.message : String(err) });
   }
+}
+
+function runLab(g: CsrGraph, msg: Envelope): unknown {
+  const blocked = msg.blocked ?? null;
+  if (msg.type === "lab-curvature") {
+    const c = formanCurvature(g, blocked);
+    return { seg: c.seg, mean: c.mean, min: c.min, max: c.max, junctions: c.junctions, cells: c.cells, timeMs: c.timeMs };
+  }
+  const s = msg.start ?? 0;
+  const t = msg.goal ?? 0;
+  if (msg.type === "lab-rsp") {
+    const r = freeEnergyRoute(g, s, t, { T: msg.T ?? 0.01, rho: msg.rho ?? 1.4, samples: msg.samples ?? 5, seed: 1, blocked });
+    return r;
+  }
+  // Homotopy classes plus the edge-penalty baseline (cheap enough to run live; Yen is in the benchmark).
+  const t0 = performance.now();
+  const user = msg.obstacles ?? [];
+  const auto = msg.auto ? autoObstacles(g, s, t, { max: 3, blocked }) : [];
+  const obstacles = [...user, ...auto].slice(0, 5);
+  const autoMs = performance.now() - t0;
+  const h = homotopyRoutes(g, s, t, { K: msg.K ?? 4, obstacles, blocked });
+  const table = crossTable(g, s, t, obstacles);
+  const sig = (p: number[]) => pathSignature(g, p, table, blocked).join(",");
+  const base = h.routes.length ? h.routes[0].cost : NaN;
+  const overlaps = h.routes.map((r) => (h.routes.length ? overlap(g, h.routes[0].path, r.path, blocked) : NaN));
+  const pen = penaltyAlternatives(g, s, t, msg.K ?? 4, blocked);
+  return {
+    ...h,
+    autoMs,
+    overlaps,
+    homotopyStats: setStats(g, h.routes, base, sig, blocked),
+    penaltyStats: setStats(g, pen, base, sig, blocked),
+  };
 }

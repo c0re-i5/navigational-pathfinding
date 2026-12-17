@@ -44,6 +44,11 @@ Backward searches walk the reversed graph. A one-way street is not legal in the 
 | Bounded A* | Yes | A forward greedy search builds a feasible ceiling. A* then ignores any node that cannot beat it. If the pruned search finds nothing better, the greedy route is kept, and it is a real directed path. |
 | Corridor A* | No | A* inside a band around that greedy route. The band can cut off the shortest path. |
 | Chain Bi-A* | Yes | Experimental. Degree-2 chains are contracted once when the roads load, then each query is bidirectional A* on the junctions. See `docs/NOVEL_IDEAS.md`. |
+| CH · edge difference | Yes | Lab. Contraction hierarchy in the standard edge-difference order; see `docs/LAB.md`. |
+| CH · curvature order | Yes | Lab. Shape points first, then junctions by Forman–Ricci curvature. Slow on big loads. |
+| CH · ED + curvature | Yes | Lab. Edge-difference priority minus the node's curvature. |
+
+The Lab panel also has free-energy routing (randomised shortest paths with a temperature slider and a flow overlay), route classes around holes (homology signatures), and a curvature map. None of these are racers; see `docs/LAB.md` for the formulas, the limits and the benchmark.
 
 Every finished route is checked against Dijkstra: the path has to be a walk on forward edges, and the table shows the percent gap to the optimal length. `web/test/harness.test.ts` runs the same check on a directed grid and on saved extracts of Chicago, Rome, and Lisbon, all of which contain one-way streets. It also checks that a city-sized window splits into a stable tile grid and that two tiles sharing a border merge into one graph.
 

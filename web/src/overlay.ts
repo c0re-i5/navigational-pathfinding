@@ -2,6 +2,20 @@ import type { GeoJSONSource, Map as MlMap } from "maplibre-gl";
 import type { CsrGraph } from "./graph/types.ts";
 import type { SearchResult } from "./search/algorithms.ts";
 
+export interface LabLine {
+  /** [lng, lat] pairs per line. */
+  coords: number[][][];
+  color: string;
+  width: number;
+  opacity: number;
+}
+
+export interface LabPoint {
+  lat: number;
+  lng: number;
+  color: string;
+}
+
 /**
  * Roads are one MapLibre line layer (GPU). The canvas only draws the search,
  * and only the points that newly appeared, unless the camera moved.
@@ -19,6 +33,8 @@ export class Overlay {
   /** 0 hides exploration and paths so basemap labels show through. Pins stay solid. */
   opacity = 1;
 
+  private labLines: LabLine[] = [];
+  private labPoints: LabPoint[] = [];
   private cam = "";
   private seenEpoch = -1;
   private seenOpacity = -1;
@@ -59,8 +75,36 @@ export class Overlay {
         },
         before,
       );
+      this.map.addSource("lab-lines", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+      this.map.addSource("lab-points", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+      this.map.addLayer(
+        {
+          id: "lab-lines",
+          type: "line",
+          source: "lab-lines",
+          layout: { "line-join": "round", "line-cap": "round" },
+          paint: {
+            "line-color": ["get", "color"],
+            "line-width": ["get", "width"],
+            "line-opacity": ["get", "opacity"],
+          },
+        },
+        before,
+      );
+      this.map.addLayer({
+        id: "lab-points",
+        type: "circle",
+        source: "lab-points",
+        paint: {
+          "circle-radius": 7,
+          "circle-color": ["get", "color"],
+          "circle-stroke-color": "#000",
+          "circle-stroke-width": 2,
+        },
+      });
       this.ready = true;
       this.pushRoads();
+      this.pushLab();
     };
     if (this.map.isStyleLoaded()) boot();
     else this.map.once("load", boot);
@@ -100,6 +144,36 @@ export class Overlay {
     }
     roads.setData(multi(open));
     closed.setData(multi(shut));
+  }
+
+  /** Lab overlays: lines grouped into a few styled MultiLineStrings, and obstacle points. */
+  setLab(lines: LabLine[], points: LabPoint[]): void {
+    this.labLines = lines;
+    this.labPoints = points;
+    this.pushLab();
+  }
+
+  private pushLab(): void {
+    if (!this.ready) return;
+    const lines = this.map.getSource("lab-lines") as GeoJSONSource | undefined;
+    const points = this.map.getSource("lab-points") as GeoJSONSource | undefined;
+    if (!lines || !points) return;
+    lines.setData({
+      type: "FeatureCollection",
+      features: this.labLines.map((l) => ({
+        type: "Feature" as const,
+        properties: { color: l.color, width: l.width, opacity: l.opacity },
+        geometry: { type: "MultiLineString" as const, coordinates: l.coords },
+      })),
+    });
+    points.setData({
+      type: "FeatureCollection",
+      features: this.labPoints.map((p) => ({
+        type: "Feature" as const,
+        properties: { color: p.color },
+        geometry: { type: "Point" as const, coordinates: [p.lng, p.lat] },
+      })),
+    });
   }
 
   private draw(): void {

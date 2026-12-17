@@ -5,7 +5,9 @@ import { nearestSegment, snapToNode } from "./graph/build.ts";
 import { assertCoverage, fetchTiles, reversePlace, searchCity, shortPlace, type Bbox, type GeocodeHit } from "./graph/load.ts";
 import { TILE_DEG, expandBox, tileKey, unionBox, type Coverage } from "./graph/tiles.ts";
 import type { CsrGraph } from "./graph/types.ts";
-import { Overlay } from "./overlay.ts";
+import { Overlay, type LabLine, type LabPoint } from "./overlay.ts";
+import type { RspResult } from "./lab/rsp.ts";
+import type { Obstacle } from "./lab/homotopy.ts";
 import { ALGORITHMS, type AlgoId, type SearchResult } from "./search/algorithms.ts";
 
 /** City boundaries from Nominatim. These are whole municipalities, not a downtown window. */
@@ -16,6 +18,27 @@ const PRESETS: { name: string; place: string; box: Bbox }[] = [
 ];
 
 const DEFAULT_ON = new Set<AlgoId>(["dijkstra", "astar", "bi-astar", "greedy", "chain"]);
+
+// Lab state (declared early: loading and New run reset it).
+type LabMode = "off" | "rsp" | "hom";
+let labMode: LabMode = "off";
+let labCurv = false;
+let labPlacing = false;
+let labHoles: Obstacle[] = [];
+let labAutoHoles: Obstacle[] = [];
+let labModeLines: LabLine[] = [];
+let labCurvLines: LabLine[] = [];
+let labSeq = 0;
+let labTimer = 0;
+const labOut = document.querySelector<HTMLElement>("#lab-out")!;
+const labT = document.querySelector<HTMLInputElement>("#lab-t")!;
+const labTRead = document.querySelector<HTMLElement>("#lab-t-read")!;
+const labK = document.querySelector<HTMLInputElement>("#lab-k")!;
+const labKRead = document.querySelector<HTMLElement>("#lab-k-read")!;
+const labAuto = document.querySelector<HTMLInputElement>("#lab-auto")!;
+const labClosureHoles = document.querySelector<HTMLInputElement>("#lab-closure-holes")!;
+const CLASS_COLOURS = ["#ffffff", "#22d3ee", "#f472b6", "#a3e635", "#fb923c"];
+
 
 const statusEl = document.querySelector<HTMLElement>("#status")!;
 const graphStat = document.querySelector<HTMLElement>("#graph-stat")!;
@@ -74,6 +97,7 @@ interface WorkerReply {
   buildMs?: number;
   chainMs?: number;
   junctions?: number;
+  lab?: unknown;
 }
 
 const selected = new Set<AlgoId>(DEFAULT_ON);
@@ -117,6 +141,10 @@ function clearResults(): void {
 }
 
 function newRun(): void {
+  labMode = "off";
+  labModeLines = [];
+  syncLabButtons();
+  renderLab();
   const keep = document.querySelector<HTMLInputElement>("#keep-closures")!.checked;
   clearResults();
   startNode = null;
@@ -318,6 +346,7 @@ async function loadBox(box: Bbox, label: string, expand: boolean, opts?: { fit?:
       );
     }
     graph = ready.graph;
+    resetLab(false);
     junctions = ready.junctions ?? 0;
     loadedBox = coverOf(plan);
     const previousBlocked = blocked;
@@ -489,6 +518,7 @@ async function clearLoadedRoads(): Promise<void> {
   cancelSearch();
   graph = null;
   blocked = null;
+  resetLab(true);
   loadedBox = null;
   loadedTiles = new Set();
   junctions = 0;
@@ -641,6 +671,13 @@ map.on("click", (ev) => {
     say("Load roads before placing pins.");
     return;
   }
+  if (labPlacing) {
+    labHoles.push({ lat: ev.lngLat.lat, lng: ev.lngLat.lng, source: "user" });
+    say(`Hole placed. ${labHoles.length} placed.`);
+    renderLab();
+    if (labMode === "hom") void runLab();
+    return;
+  }
   if (closureMode) {
     const seg = nearestSegment(graph, ev.lngLat.lat, ev.lngLat.lng, (lat, lng) => map.project([lng, lat]), 18);
     if (seg === null || !blocked) {
@@ -652,6 +689,7 @@ map.on("click", (ev) => {
     say(blocked[seg] ? `Closed a segment. ${closed} closed.` : `Reopened a segment. ${closed} closed.`);
     syncOverlay();
     if (startNode !== null && goalNode !== null && results.length) race();
+    if (labMode !== "off") void runLab();
     return;
   }
   const snap = snapToNode(graph, ev.lngLat.lat, ev.lngLat.lng);
@@ -670,6 +708,7 @@ map.on("click", (ev) => {
     say("Goal set. Race when ready. The next click moves the start.");
     showRunHint(false);
   }
+  if (labMode !== "off") void runLab();
   renderTable();
   writeHash();
   syncOverlay();
@@ -858,3 +897,265 @@ renderRecent();
 syncRoadsButtons();
 requestAnimationFrame(tick);
 void restoreHash();
+
+// ---------------------------------------------------------------------------
+// Lab: free-energy routing, route classes (homology signatures), Forman–Ricci curvature.
+
+/** Slider 0…100 maps to T = 10^-4 … 10^-0.5 on a log scale. */
+function labTemperature(): number {
+  return 10 ** (-4 + (3.5 * Number(labT.value)) / 100);
+}
+
+function fmt(x: number, d = 3): string {
+  return Number.isFinite(x) ? x.toFixed(d) : "—";
+}
+
+function syncLabButtons(): void {
+  const set = (id: string, on: boolean) => document.querySelector<HTMLButtonElement>(id)!.setAttribute("aria-pressed", on ? "true" : "false");
+  set("#lab-rsp", labMode === "rsp");
+  set("#lab-hom", labMode === "hom");
+  set("#lab-curv", labCurv);
+  set("#lab-place", labPlacing);
+  labTRead.textContent = labTemperature().toPrecision(2);
+  labKRead.textContent = labK.value;
+}
+
+function resetLab(dropHoles: boolean): void {
+  labSeq++;
+  labModeLines = [];
+  labCurvLines = [];
+  labAutoHoles = [];
+  if (dropHoles) labHoles = [];
+  labCurv = false;
+  labMode = "off";
+  labOut.replaceChildren();
+  syncLabButtons();
+  renderLab();
+}
+
+/** Midpoints of up to three closed segments, as punctures. */
+function closureHoles(): Obstacle[] {
+  if (!labClosureHoles.checked || !graph || !blocked) return [];
+  const out: Obstacle[] = [];
+  for (let s = 0; s < blocked.length && out.length < 3; s++) {
+    if (!blocked[s]) continue;
+    const e = graph.fwdSeg.indexOf(s);
+    if (e < 0) continue;
+    const a = graph.fwdTail[e];
+    const b = graph.fwdTo[e];
+    out.push({ lat: (graph.lat[a] + graph.lat[b]) / 2, lng: (graph.lng[a] + graph.lng[b]) / 2, source: "closure" });
+  }
+  return out;
+}
+
+function renderLab(): void {
+  const points: LabPoint[] = labHoles.map((h) => ({ lat: h.lat, lng: h.lng, color: "#f87171" }));
+  if (labMode === "hom") {
+    for (const h of labAutoHoles) points.push({ lat: h.lat, lng: h.lng, color: h.source === "closure" ? "#fb923c" : "#fbbf24" });
+  }
+  overlay.setLab([...labCurvLines, ...labModeLines], points);
+}
+
+function edgeLine(g: CsrGraph, e: number): number[][] {
+  const a = g.fwdTail[e];
+  const b = g.fwdTo[e];
+  return [
+    [g.lng[a], g.lat[a]],
+    [g.lng[b], g.lat[b]],
+  ];
+}
+
+function pathLine(g: CsrGraph, path: number[]): number[][] {
+  return path.map((v) => [g.lng[v], g.lat[v]]);
+}
+
+function scheduleLab(): void {
+  clearTimeout(labTimer);
+  labTimer = window.setTimeout(() => void runLab(), 90);
+}
+
+async function runLab(): Promise<void> {
+  const g = graph;
+  if (!g) {
+    labOut.textContent = "Load roads first.";
+    return;
+  }
+  const seq = ++labSeq;
+  const common = { graphId, blocked };
+  try {
+    if (labCurv && !labCurvLines.length) {
+      const reply = await rpc({ type: "lab-curvature", ...common });
+      if (seq !== labSeq) return;
+      const c = reply.lab as { seg: Float64Array; mean: number; min: number; max: number; junctions: number; cells: { tri: number; quad: number; pent: number }; timeMs: number };
+      labCurvLines = curvatureLines(g, c.seg);
+      let neg = 0;
+      let n = 0;
+      for (const f of c.seg) {
+        if (Number.isNaN(f)) continue;
+        n++;
+        if (f < 0) neg++;
+      }
+      say(`Curvature: mean F ${fmt(c.mean, 2)}, range ${c.min}…${c.max}, ${Math.round((100 * neg) / Math.max(1, n))}% of streets negative; ${c.cells.tri} triangles, ${c.cells.quad} quadrangles, ${c.cells.pent} pentagons over ${c.junctions.toLocaleString()} junctions (${Math.round(c.timeMs)} ms).`);
+    }
+    if (labMode === "off") {
+      labModeLines = [];
+      renderLab();
+      return;
+    }
+    if (startNode === null || goalNode === null) {
+      labOut.textContent = "Place a start and a goal on the map.";
+      labModeLines = [];
+      renderLab();
+      return;
+    }
+    if (labMode === "rsp") {
+      const T = labTemperature();
+      const reply = await rpc({ type: "lab-rsp", ...common, start: startNode, goal: goalNode, T, rho: 1.4, samples: 6 });
+      if (seq !== labSeq) return;
+      showRsp(g, reply.lab as RspResult);
+    } else {
+      const obstacles = [...labHoles, ...closureHoles()];
+      const reply = await rpc({ type: "lab-homotopy", ...common, start: startNode, goal: goalNode, K: Number(labK.value), obstacles, auto: labAuto.checked });
+      if (seq !== labSeq) return;
+      showClasses(g, reply.lab as HomReply);
+    }
+    renderLab();
+  } catch (err) {
+    if (seq === labSeq) labOut.textContent = `Lab failed: ${(err as Error).message}`;
+  }
+}
+
+function curvatureLines(g: CsrGraph, seg: Float64Array): LabLine[] {
+  const buckets = new Map<number, number[][][]>();
+  const seen = new Uint8Array(g.segCount);
+  for (let e = 0; e < g.fwdTo.length; e++) {
+    const s = g.fwdSeg[e];
+    if (seen[s] || Number.isNaN(seg[s])) continue;
+    seen[s] = 1;
+    const k = Math.max(-6, Math.min(4, Math.round(seg[s])));
+    let list = buckets.get(k);
+    if (!list) buckets.set(k, (list = []));
+    list.push(edgeLine(g, e));
+  }
+  const colour = (k: number): string => {
+    if (k === 0) return "#9ca3af";
+    if (k < 0) return ["#fca5a5", "#f87171", "#ef4444", "#dc2626", "#b91c1c", "#7f1d1d"][-k - 1];
+    return ["#67e8f9", "#22d3ee", "#06b6d4", "#0891b2"][k - 1];
+  };
+  return [...buckets].map(([k, coords]) => ({ coords, color: colour(k), width: 2.5, opacity: 0.85 }));
+}
+
+function showRsp(g: CsrGraph, r: RspResult): void {
+  const lines: LabLine[] = [];
+  const steps = [0.002, 0.01, 0.03, 0.1, 0.25, 0.5, 0.8];
+  const colours = ["#3b0764", "#6d28d9", "#a21caf", "#db2777", "#f97316", "#facc15", "#fef9c3"];
+  const buckets: number[][][][] = steps.map(() => []);
+  for (let i = 0; i < r.edges.length; i++) {
+    const f = r.flow[i];
+    let b = -1;
+    for (let j = 0; j < steps.length; j++) if (f >= steps[j]) b = j;
+    if (b >= 0) buckets[b].push(edgeLine(g, r.edges[i]));
+  }
+  buckets.forEach((coords, j) => {
+    if (coords.length) lines.push({ coords, color: colours[j], width: 2 + j * 0.9, opacity: 0.9 });
+  });
+  if (r.samples.length) lines.push({ coords: r.samples.map((p) => pathLine(g, p)), color: "#f0abfc", width: 1.6, opacity: 0.75 });
+  if (r.mode.length) lines.push({ coords: [pathLine(g, r.mode)], color: "#ffffff", width: 2.2, opacity: 0.95 });
+  labModeLines = lines;
+  labOut.innerHTML =
+    `T = ${r.T.toPrecision(2)} · expected length ${fmt(r.expectedCost / r.dStar)}× shortest<br>` +
+    `Path entropy ${fmt(r.entropy, 2)} nats · KL to random walk ${fmt(r.kl, 2)}<br>` +
+    `Roads carrying ≥ 1% of trips: ${fmt(r.spreadLength, 2)}× the shortest length<br>` +
+    `Most probable route ${fmt(r.modeCost / r.dStar)}× shortest · corridor ${r.corridorNodes.toLocaleString()} nodes · ${r.sweepsBack}+${r.sweepsFwd} sweeps · ${Math.round(r.timeMs)} ms`;
+}
+
+interface SetStats {
+  routes: number;
+  distinctClasses: number;
+  meanStretch: number;
+  maxStretch: number;
+  meanOverlap: number;
+}
+
+interface HomReply {
+  ok: boolean;
+  note: string;
+  dStar: number;
+  routes: { path: number[]; cost: number; signature: number[]; stretch: number }[];
+  obstacles: Obstacle[];
+  skippedNonSimple: number;
+  timeMs: number;
+  autoMs: number;
+  overlaps: number[];
+  homotopyStats: SetStats;
+  penaltyStats: SetStats;
+}
+
+function showClasses(g: CsrGraph, r: HomReply): void {
+  labAutoHoles = r.obstacles.filter((o) => o.source !== "user");
+  labModeLines = r.routes
+    .map((route, i) => ({ coords: [pathLine(g, route.path)], color: CLASS_COLOURS[i % CLASS_COLOURS.length], width: i === 0 ? 5 : 3.5, opacity: 0.9 }))
+    .reverse();
+  if (!r.routes.length) {
+    labOut.textContent = r.note || "No route.";
+    return;
+  }
+  const rows = r.routes
+    .map(
+      (route, i) =>
+        `<tr><td><span class="lab-swatch" style="background:${CLASS_COLOURS[i % CLASS_COLOURS.length]}"></span>${i === 0 ? "fastest" : "class " + i}</td><td>[${route.signature.join(",")}]</td><td>${(route.cost / 1000).toFixed(2)} km</td><td>${fmt(route.stretch)}</td><td>${fmt(r.overlaps[i], 2)}</td></tr>`,
+    )
+    .join("");
+  const st = (x: SetStats) => `${x.routes} routes, ${x.distinctClasses} classes, mean stretch ${fmt(x.meanStretch)}, mean shared ${fmt(x.meanOverlap, 2)}`;
+  labOut.innerHTML =
+    `${r.obstacles.length} holes (${labHoles.length} yours) · ${Math.round(r.timeMs + r.autoMs)} ms` +
+    (r.note ? ` · ${r.note}` : "") +
+    `<table><thead><tr><th>Route</th><th>Crossings</th><th>Length</th><th>Stretch</th><th>Shared</th></tr></thead><tbody>${rows}</tbody></table>` +
+    `Classes: ${st(r.homotopyStats)}.<br>Edge penalty ×1.5: ${st(r.penaltyStats)}.`;
+}
+
+for (const [id, mode] of [
+  ["#lab-rsp", "rsp"],
+  ["#lab-hom", "hom"],
+] as const) {
+  document.querySelector<HTMLButtonElement>(id)!.addEventListener("click", () => {
+    labMode = labMode === mode ? "off" : mode;
+    if (labMode === "off") labModeLines = [];
+    syncLabButtons();
+    renderLab();
+    void runLab();
+  });
+}
+document.querySelector<HTMLButtonElement>("#lab-curv")!.addEventListener("click", () => {
+  labCurv = !labCurv;
+  if (!labCurv) labCurvLines = [];
+  syncLabButtons();
+  renderLab();
+  if (labCurv) void runLab();
+});
+document.querySelector<HTMLButtonElement>("#lab-place")!.addEventListener("click", () => {
+  labPlacing = !labPlacing;
+  if (labPlacing && closureMode) document.querySelector<HTMLButtonElement>("#mode")!.click();
+  syncLabButtons();
+  renderLab();
+  say(labPlacing ? "Click the map to drop holes. Click Place holes again to go back to pins." : "Click the map to place pins.");
+});
+document.querySelector<HTMLButtonElement>("#lab-clear-holes")!.addEventListener("click", () => {
+  labHoles = [];
+  renderLab();
+  if (labMode === "hom") void runLab();
+});
+document.querySelector<HTMLButtonElement>("#lab-off")!.addEventListener("click", () => {
+  labPlacing = false;
+  resetLab(false);
+});
+labT.addEventListener("input", () => {
+  syncLabButtons();
+  if (labMode === "rsp") scheduleLab();
+});
+labK.addEventListener("input", () => {
+  syncLabButtons();
+  if (labMode === "hom") scheduleLab();
+});
+for (const el of [labAuto, labClosureHoles]) el.addEventListener("change", () => labMode === "hom" && void runLab());
+syncLabButtons();
