@@ -27,9 +27,17 @@ function round6(v: number): number {
   return Math.round(v * 1e6) / 1e6;
 }
 
+/** Tiles per full turn of longitude. 0.06° divides 360° exactly, so wrapped tiles line up. */
+const LNG_TILES = Math.round(360 / TILE_DEG);
+const LAT_MIN_TILE = Math.floor(-90 / TILE_DEG);
+const LAT_MAX_TILE = Math.ceil(90 / TILE_DEG);
+
 function tileAt(ix: number, iy: number): Bbox {
+  // Wrap the column into [-180, 180) so a view panned across the antimeridian (MapLibre reports
+  // west < -180 or east > 180 there) asks Overpass for real longitudes and reuses cache keys.
+  const wrapped = ((((ix + LNG_TILES / 2) % LNG_TILES) + LNG_TILES) % LNG_TILES) - LNG_TILES / 2;
   const south = round6(iy * TILE_DEG);
-  const west = round6(ix * TILE_DEG);
+  const west = round6(wrapped * TILE_DEG);
   return {
     south,
     west,
@@ -40,10 +48,13 @@ function tileAt(ix: number, iy: number): Bbox {
 
 /** Grid squares that intersect the requested box. Keys are stable across pans. */
 export function tilesCovering(box: Bbox): Bbox[] {
-  const y0 = Math.floor(box.south / TILE_DEG + 1e-9);
-  const y1 = Math.ceil(box.north / TILE_DEG - 1e-9);
+  // Latitude is clamped to the globe. A box whose west is east of its east crosses the
+  // antimeridian (e.g. Fiji: west 177, east -178); unwrap it by adding 360 to east.
+  const east = box.east < box.west ? box.east + 360 : box.east;
+  const y0 = Math.max(LAT_MIN_TILE, Math.floor(box.south / TILE_DEG + 1e-9));
+  const y1 = Math.min(LAT_MAX_TILE, Math.ceil(box.north / TILE_DEG - 1e-9));
   const x0 = Math.floor(box.west / TILE_DEG + 1e-9);
-  const x1 = Math.ceil(box.east / TILE_DEG - 1e-9);
+  const x1 = Math.min(Math.ceil(east / TILE_DEG - 1e-9), x0 + LNG_TILES);
   const tiles: Bbox[] = [];
   for (let iy = y0; iy < y1; iy++) {
     for (let ix = x0; ix < x1; ix++) tiles.push(tileAt(ix, iy));
@@ -74,7 +85,13 @@ export function coverage(box: Bbox): Coverage {
     north = Math.max(north, t.north);
     east = Math.max(east, t.east);
   }
-  const size = tiles.length ? boxSizeKm({ south, west, north, east }) : { widthKm: 0, heightKm: 0 };
+  // Width from the tile count, so a set that wraps the antimeridian is not measured as 360°.
+  const cols = new Set(tiles.map((tile) => tile.west)).size;
+  const size = tiles.length
+    ? boxSizeKm({ south, west: 0, north, east: cols * TILE_DEG })
+    : { widthKm: 0, heightKm: 0 };
+  void west;
+  void east;
   return { tiles, ...size };
 }
 

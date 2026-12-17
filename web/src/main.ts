@@ -283,7 +283,7 @@ async function loadBox(box: Bbox, label: string, expand: boolean, opts?: { fit?:
   const started = performance.now();
   try {
     const target = expand && loadedBox ? unionBox(loadedBox, box) : box;
-    const { tiles, failed, plan } = await fetchTiles(target, (msg) => {
+    const { tiles, failed, lastError, plan } = await fetchTiles(target, (msg) => {
       if (epoch === loadEpoch) say(msg);
     }, 3, expand ? loadedTiles : undefined);
     if (epoch !== loadEpoch) return;
@@ -311,7 +311,11 @@ async function loadBox(box: Bbox, label: string, expand: boolean, opts?: { fit?:
     const ready = await rpc({ type: "finish", graphId });
     if (epoch !== loadEpoch) return;
     if (!ready.graph || ready.graph.fwdTo.length === 0) {
-      throw new Error(failed.length ? `No roads. ${failed[0]}` : "No drivable roads in this area.");
+      throw new Error(
+        failed
+          ? `No roads: ${failed} tile${failed === 1 ? "" : "s"} failed on every mirror after two retries. Last error: ${lastError}`
+          : "No drivable roads in this area.",
+      );
     }
     graph = ready.graph;
     junctions = ready.junctions ?? 0;
@@ -329,7 +333,9 @@ async function loadBox(box: Bbox, label: string, expand: boolean, opts?: { fit?:
     clearRun();
     const secs = ((performance.now() - started) / 1000).toFixed(1);
     graphStat.textContent = `${label} · ${graph.n.toLocaleString()} nodes · ${graph.fwdTo.length.toLocaleString()} edges · ${junctions.toLocaleString()} junctions`;
-    const failNote = failed.length ? ` ${failed.length} tiles failed and were skipped.` : "";
+    const failNote = failed
+      ? ` ${failed} tile${failed === 1 ? "" : "s"} failed on every mirror and ${failed === 1 ? "was" : "were"} skipped (last error: ${lastError.slice(0, 160)}). Load more retries them.`
+      : "";
     say(
       `Loaded ${label} in ${secs} s (${added} new tiles, chain contraction ${(ready.chainMs ?? 0).toFixed(0)} ms).${failNote} Click a road for the start.`,
     );

@@ -21,13 +21,13 @@ interface Region {
  * Free, keyless Overpass servers.
  * Dresel serves Geofabrik continent extracts and allows unauthenticated use.
  * VK Maps publishes a global instance for any project.
- * private.coffee (formerly kumi) allows projects and is often the healthy mirror
- * when the others are down. The FOSSGIS instance is last: it discourages app
+ * private.coffee (formerly kumi) allows projects; on 2026-12-17 both it and the kumi host
+ * answered every query with a database error, so the duplicate kumi entry was dropped. The FOSSGIS instance is last: it discourages app
  * traffic and rejects some networks outright.
  */
 const REGIONS: Region[] = [
   { id: "North America", url: "https://ovp.dresel.systems/api-na/interpreter", south: 12, north: 84, west: -170, east: -50 },
-  { id: "Central America", url: "https://ovp.dresel.systems/api-ca/interpreter", south: 5, north: 22, west: -105, east: -60 },
+  { id: "Central America", url: "https://ovp.dresel.systems/api-ca/interpreter", south: 7, north: 27, west: -105, east: -60 },
   { id: "South America", url: "https://ovp.dresel.systems/api-sa/interpreter", south: -56, north: 13, west: -82, east: -34 },
   { id: "Europe", url: "https://ovp.dresel.systems/api/interpreter", south: 34, north: 72, west: -25, east: 45 },
   { id: "Africa", url: "https://ovp.dresel.systems/api-af/interpreter", south: -35, north: 37, west: -25, east: 52 },
@@ -39,18 +39,30 @@ const GLOBAL_MIRRORS: { id: string; url: string }[] = [
   { id: "VK Maps", url: "https://maps.mail.ru/osm/tools/overpass/api/interpreter" },
   { id: "VK Maps (vk.com)", url: "https://maps.vk.com/osm/tools/overpass/api/interpreter" },
   { id: "private.coffee", url: "https://overpass.private.coffee/api/interpreter" },
-  { id: "kumi", url: "https://overpass.kumi.systems/api/interpreter" },
   { id: "FOSSGIS", url: "https://overpass-api.de/api/interpreter" },
 ];
 
-function endpointsFor(b: Bbox): { id: string; url: string }[] {
+export interface Mirror {
+  id: string;
+  url: string;
+  /** A regional extract only knows its own continent. An empty answer there is not evidence of no roads. */
+  regional: boolean;
+}
+
+/**
+ * Regional extracts that contain the tile centre, smallest first, then the global mirrors.
+ * Region boxes overlap (Central America's box reaches Caracas and Barranquilla; Africa's reaches
+ * Tel Aviv), so a regional server can answer HTTP 200 with zero ways for a tile outside its
+ * extract. `fetchTileVia` treats that as "try the next mirror", never as an empty tile.
+ */
+export function endpointsFor(b: Bbox): Mirror[] {
   const lat = (b.south + b.north) / 2;
   const lng = (b.west + b.east) / 2;
   const regional = REGIONS.filter((r) => lat >= r.south && lat <= r.north && lng >= r.west && lng <= r.east)
     .map((r) => ({ ...r, area: (r.north - r.south) * (r.east - r.west) }))
     .sort((a, c) => a.area - c.area)
-    .map(({ id, url }) => ({ id: `Dresel ${id}`, url }));
-  return [...regional, ...GLOBAL_MIRRORS];
+    .map(({ id, url }) => ({ id: `Dresel ${id}`, url, regional: true }));
+  return [...regional, ...GLOBAL_MIRRORS.map((m) => ({ ...m, regional: false }))];
 }
 
 const QUERY_VERSION = "drive-v3";
@@ -108,7 +120,9 @@ function stripHtml(text: string): string {
 
 async function queryMirror(url: string, query: string, allowEmpty: boolean): Promise<OverpassElement[]> {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 22_000);
+  // The query asks the server for [timeout:30]. Aborting earlier threw away answers that were
+  // still coming (Dresel South America took 22–25 s per tile under load in testing).
+  const timer = setTimeout(() => ctrl.abort(), 35_000);
   try {
     const headers: Record<string, string> = {
       "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
@@ -175,7 +189,7 @@ export async function fetchTiles(
   onStatus: (msg: string) => void,
   concurrency = 3,
   skip?: ReadonlySet<string>,
-): Promise<{ tiles: TileFetch[]; failed: string[]; plan: ReturnType<typeof coverage> }> {
+): Promise<{ tiles: TileFetch[]; failed: number; lastError: string; plan: ReturnType<typeof coverage> }> {
   const plan = assertCoverage(box);
   const wanted = plan.tiles.filter((tile) => !skip?.has(tileKey(tile)));
   const warn =
@@ -185,6 +199,7 @@ export async function fetchTiles(
   onStatus(`${warn}${wanted.length ? "Checking the road cache…" : "Tiles already loaded."}`);
 
   const tiles: TileFetch[] = new Array(wanted.length);
+  let lastError = "";
   let done = 0;
   let cursor = 0;
 
@@ -201,6 +216,7 @@ export async function fetchTiles(
         tiles[index] = { box: tile, elements: fetched.elements, fromCache: false, ok: true };
       } else {
         tiles[index] = { box: tile, elements: [], fromCache: false, ok: false };
+        lastError = fetched.error;
       }
     }
     done++;
@@ -219,29 +235,71 @@ export async function fetchTiles(
 
   const n = Math.min(concurrency, wanted.length);
   await Promise.all(Array.from({ length: n }, () => worker()));
-  for (let index = 0; index < tiles.length; index++) {
-    if (tiles[index]?.ok) continue;
-    const tile = wanted[index];
-    onStatus(`${warn}Retrying a failed tile…`);
-    const fetched = await fetchTile(tile, (msg) => onStatus(`${warn}Retry. ${msg}`));
-    if (!fetched.ok) continue;
-    await cachePut(cacheKey(tile), fetched.elements);
-    tiles[index] = { box: tile, elements: fetched.elements, fromCache: false, ok: true };
+  // Public mirrors fail in bursts (VK answers 504 for a few seconds, then recovers). Two retry
+  // rounds with a growing pause recover most tiles without hammering a server that is struggling.
+  for (const pause of RETRY_PAUSES_MS) {
+    if (tiles.every((tile) => tile?.ok)) break;
+    onStatus(`${warn}Waiting ${(pause / 1000).toFixed(0)} s, then retrying failed tiles…`);
+    await new Promise((resolve) => setTimeout(resolve, pause));
+    for (let index = 0; index < tiles.length; index++) {
+      if (tiles[index]?.ok) continue;
+      const tile = wanted[index];
+      const fetched = await fetchTile(tile, (msg) => onStatus(`${warn}Retry. ${msg}`));
+      if (!fetched.ok) {
+        lastError = fetched.error;
+        continue;
+      }
+      await cachePut(cacheKey(tile), fetched.elements);
+      tiles[index] = { box: tile, elements: fetched.elements, fromCache: false, ok: true };
+    }
   }
   const remaining = tiles.filter((tile) => !tile.ok).length;
-  return { tiles, failed: remaining ? [`${remaining} tile${remaining === 1 ? "" : "s"} failed after a retry`] : [], plan };
+  return { tiles, failed: remaining, lastError, plan };
 }
 
-async function fetchTile(tile: Bbox, onStatus: (msg: string) => void): Promise<{ ok: true; elements: OverpassElement[] } | { ok: false; error: string }> {
-  const query = overpassQuery(tile.south, tile.west, tile.north, tile.east);
-  const mirrors = endpointsFor(tile);
+const RETRY_PAUSES_MS = [2_000, 6_000];
+
+/** Session memory of regional extracts that came back empty near a point (½° cells). A hint for speed only. */
+const regionalMiss = new Set<string>();
+
+async function fetchTile(tile: Bbox, onStatus: (msg: string) => void): Promise<TileOutcome> {
+  return fetchTileVia(tile, endpointsFor(tile), (url, query) => queryMirror(url, query, true), onStatus, regionalMiss);
+}
+
+function missKey(mirror: Mirror, tile: Bbox): string {
+  return `${mirror.id}:${Math.floor(tile.south * 2)},${Math.floor(tile.west * 2)}`;
+}
+
+export type TileOutcome = { ok: true; elements: OverpassElement[]; via: string } | { ok: false; error: string };
+
+/**
+ * Try mirrors in order. A regional extract that answers with zero ways is skipped, because the
+ * tile may sit outside that extract. An empty answer is accepted only from a global mirror.
+ * If only regional extracts answered (all empty) and every global mirror failed, the tile is
+ * reported as failed so the loader retries it, instead of silently loading no roads.
+ */
+export async function fetchTileVia(
+  tile: Bbox,
+  mirrors: Mirror[],
+  query: (url: string, query: string) => Promise<OverpassElement[]>,
+  onStatus: (msg: string) => void,
+  misses?: Set<string>,
+): Promise<TileOutcome> {
+  const q = overpassQuery(tile.south, tile.west, tile.north, tile.east);
   const errors: string[] = [];
   for (let i = 0; i < mirrors.length; i++) {
     const mirror = mirrors[i];
+    if (mirror.regional && misses?.has(missKey(mirror, tile))) continue;
     onStatus(`${mirror.id} (${i + 1}/${mirrors.length})…`);
     try {
-      const elements = await queryMirror(mirror.url, query, true);
-      return { ok: true, elements };
+      const elements = await query(mirror.url, q);
+      if (elements.length === 0 && mirror.regional) {
+        misses?.add(missKey(mirror, tile));
+        errors.push(`${mirror.id}: empty (tile may be outside this extract)`);
+        onStatus(`${mirror.id} has no roads here; asking a global mirror.`);
+        continue;
+      }
+      return { ok: true, elements, via: mirror.id };
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       const short = reason.includes("abort") ? "timed out" : reason;
