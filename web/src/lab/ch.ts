@@ -49,7 +49,23 @@ interface Arc {
   mid: number;
 }
 
-export function buildCh(g: CsrGraph, order: ChOrder, blocked: Uint8Array | null = null): ChIndex {
+export interface ChBuildProgress {
+  contracted: number;
+  total: number;
+  shortcuts: number;
+  /** Nodes contracted since the previous report, in contraction order. */
+  nodes: Uint32Array;
+  /** Shortcut arcs added since the previous report, as flat triples [u, x, middle, ...]. */
+  arcs: Uint32Array;
+}
+
+export interface ChBuildHooks {
+  onProgress?: (p: ChBuildProgress) => void;
+  /** Minimum time between progress reports. */
+  everyMs?: number;
+}
+
+export function buildCh(g: CsrGraph, order: ChOrder, blocked: Uint8Array | null = null, hooks?: ChBuildHooks): ChIndex {
   const t0 = performance.now();
   const n = g.n;
   const out: Map<number, Arc>[] = Array.from({ length: n }, () => new Map());
@@ -148,6 +164,10 @@ export function buildCh(g: CsrGraph, order: ChOrder, blocked: Uint8Array | null 
   const rank = new Int32Array(n).fill(-1);
   let next = 0;
   let shortcuts = 0;
+  let recentNodes: number[] = [];
+  let recentArcs: number[] = [];
+  let lastReport = performance.now();
+  const everyMs = hooks?.everyMs ?? 150;
   while (pq.size) {
     const v = pq.pop();
     // Lazy updates for every dynamic key; the junction part of the curvature orders is static.
@@ -166,8 +186,19 @@ export function buildCh(g: CsrGraph, order: ChOrder, blocked: Uint8Array | null 
       inn[x].set(u, { w, mid: v });
       mid.set(u * n + x, v);
       shortcuts++;
+      if (hooks?.onProgress) recentArcs.push(u, x, v);
     }
     contracted[v] = 1;
+    if (hooks?.onProgress) {
+      recentNodes.push(v);
+      const now = performance.now();
+      if (now - lastReport >= everyMs) {
+        lastReport = now;
+        hooks.onProgress({ contracted: next + 1, total: n, shortcuts, nodes: Uint32Array.from(recentNodes), arcs: Uint32Array.from(recentArcs) });
+        recentNodes = [];
+        recentArcs = [];
+      }
+    }
     rank[v] = next++;
     for (const x of out[v].keys()) if (!contracted[x]) deleted[x]++;
     for (const x of inn[v].keys()) if (!contracted[x]) deleted[x]++;
@@ -194,6 +225,7 @@ export function buildCh(g: CsrGraph, order: ChOrder, blocked: Uint8Array | null 
     let j = downOff[u];
     for (const [x, a] of inn[u]) if (rank[x] > rank[u]) { downTo[j] = x; downW[j++] = a.w; }
   }
+  if (hooks?.onProgress) hooks.onProgress({ contracted: n, total: n, shortcuts, nodes: Uint32Array.from(recentNodes), arcs: Uint32Array.from(recentArcs) });
   return {
     order, n, rank, upOff, upTo, upW, downOff, downTo, downW, mid,
     shortcuts, originalEdges, prepMs: performance.now() - t0,
@@ -206,6 +238,12 @@ export interface ChQuery {
   path: number[];
   settled: number;
   order: number[];
+  /** Parallel to order: the node it was reached from (-1 for s and t). */
+  parent: number[];
+  /** Parallel to order: 0 forward cone, 1 backward cone. */
+  side: number[];
+  /** The meeting node, or -1. */
+  meet: number;
 }
 
 export function queryCh(ch: ChIndex, s: number, t: number, record = false): ChQuery {
@@ -224,6 +262,8 @@ export function queryCh(ch: ChIndex, s: number, t: number, record = false): ChQu
   let meet = -1;
   let settled = 0;
   const order: number[] = [];
+  const parent: number[] = [];
+  const side: number[] = [];
   let fDone = false;
   let bDone = false;
   let turn = 0;
@@ -237,7 +277,11 @@ export function queryCh(ch: ChIndex, s: number, t: number, record = false): ChQu
     }
     const u = heap.pop();
     settled++;
-    if (record) order.push(u);
+    if (record) {
+      order.push(u);
+      parent.push(forward ? pf[u] : pb[u]);
+      side.push(forward ? 0 : 1);
+    }
     const d = forward ? df : db;
     const other = forward ? db : df;
     if (d[u] + other[u] < best) {
@@ -258,7 +302,7 @@ export function queryCh(ch: ChIndex, s: number, t: number, record = false): ChQu
       }
     }
   }
-  if (meet < 0) return { found: s === t, cost: s === t ? 0 : Infinity, path: s === t ? [s] : [], settled, order };
+  if (meet < 0) return { found: s === t, cost: s === t ? 0 : Infinity, path: s === t ? [s] : [], settled, order, parent, side, meet };
   // Hierarchy path s ... meet ... t, then unpack shortcuts.
   const up: number[] = [];
   for (let v = meet; v !== -1; v = pf[v]) up.push(v);
@@ -280,5 +324,5 @@ export function queryCh(ch: ChIndex, s: number, t: number, record = false): ChQu
     }
   };
   for (let i = 0; i + 1 < hier.length; i++) unpack(hier[i], hier[i + 1]);
-  return { found: true, cost: best, path, settled, order };
+  return { found: true, cost: best, path, settled, order, parent, side, meet };
 }

@@ -47,6 +47,21 @@ export interface RspOptions {
   blocked?: Uint8Array | null;
   /** Edges with at least this many expected passages count toward the corridor spread. */
   spreadThreshold?: number;
+  /**
+   * Called while the linear systems are solved, at most every snapshotMs. flow is a partial edge
+   * flow on the corridor edges (same indexing as RspResult.edges): during the backward sweeps it is
+   * the normalised weight exp(ψ_j − max ψ) of the edges that can still reach t; once the forward
+   * sweeps run it is the expected passage count computed from the current χ and the final ψ.
+   */
+  onSnapshot?: (snap: RspSnapshot) => void;
+  snapshotMs?: number;
+}
+
+export interface RspSnapshot {
+  phase: "back" | "fwd";
+  sweeps: number;
+  edges: Uint32Array;
+  flow: Float32Array;
 }
 
 export interface RspResult {
@@ -175,6 +190,35 @@ export function freeEnergyRoute(g: CsrGraph, s: number, t: number, options: RspO
   const ls = local[s];
   const lt = local[t];
 
+  const corridorEdges = Uint32Array.from(edgeList);
+  let lastSnap = -Infinity;
+  const snapMs = options.snapshotMs ?? 120;
+  const snapshot = (phase: "back" | "fwd", sweeps: number, force = false) => {
+    if (!options.onSnapshot) return;
+    const now = performance.now();
+    if (!force && now - lastSnap < snapMs) return;
+    lastSnap = now;
+    const flow = new Float32Array(M);
+    if (phase === "back") {
+      let mx = -Infinity;
+      for (let i = 0; i < N; i++) if (psi[i] > mx) mx = psi[i];
+      for (let k = 0; k < M; k++) {
+        const j = eHead[k];
+        if (psi[j] > -Infinity) flow[k] = Math.exp(psi[j] - mx);
+      }
+    } else {
+      const logZ = psi[ls];
+      for (let k = 0; k < M; k++) {
+        const i = eTail[k];
+        const j = eHead[k];
+        if (chi[i] === -Infinity || psi[j] === -Infinity) continue;
+        const excess = Math.max(0, DS[i] + eW[k] + DT[j] - dStar);
+        flow[k] = Math.exp(chi[i] + psi[j] - logZ + logP[k] - beta * excess);
+      }
+    }
+    options.onSnapshot({ phase, sweeps, edges: corridorEdges, flow });
+  };
+
   // Backward: ψ_i = LSE_j(logP - β(c + DT_j - DT_i) + ψ_j), ψ_t = 0.
   const psi = new Float64Array(N).fill(-Infinity);
   psi[lt] = 0;
@@ -197,6 +241,7 @@ export function freeEnergyRoute(g: CsrGraph, s: number, t: number, options: RspO
       if (d > change) change = d;
       psi[i] = acc;
     }
+    snapshot("back", sweepsBack);
     if (change < tol) break;
   }
 
@@ -220,6 +265,7 @@ export function freeEnergyRoute(g: CsrGraph, s: number, t: number, options: RspO
       if (d > change) change = d;
       chi[j] = acc;
     }
+    snapshot("fwd", sweepsBack + sweepsFwd);
     if (change < tol) break;
   }
 

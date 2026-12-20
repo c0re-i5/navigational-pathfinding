@@ -6,6 +6,8 @@ import { freeEnergyRoute } from "../lab/rsp.ts";
 import { autoObstacles, crossTable, homotopyRoutes, pathSignature, type Obstacle } from "../lab/homotopy.ts";
 import { overlap, penaltyAlternatives, setStats } from "../lab/alternatives.ts";
 import { formanCurvature } from "../lab/curvature.ts";
+import { chFor } from "./algorithms.ts";
+import type { ChOrder } from "../lab/ch.ts";
 
 let builder = new GraphBuilder();
 let graph: CsrGraph | null = null;
@@ -31,6 +33,9 @@ interface Envelope {
   K?: number;
   obstacles?: Obstacle[];
   auto?: boolean;
+  /** Main-thread token echoed on streamed progress messages. */
+  token?: number;
+  stream?: boolean;
 }
 
 self.onmessage = (ev: MessageEvent<Envelope>) => {
@@ -43,6 +48,24 @@ self.onmessage = (ev: MessageEvent<Envelope>) => {
     }
     if (msg.type === "run") {
       void runSearch(msg);
+      return;
+    }
+    if (msg.type === "ch-build") {
+      if (!graph || msg.graphId !== graphId) {
+        self.postMessage({ id: msg.id, type: "error", message: "The road graph is not in the worker yet." });
+        return;
+      }
+      const builds = [];
+      for (const id of msg.algos ?? []) {
+        const order: ChOrder = id === "ch-ed" ? "edge-difference" : id === "ch-curv" ? "curvature" : "hybrid";
+        const t0 = performance.now();
+        const { ch, built } = chFor(graph, order, msg.blocked && msg.blocked.some((v) => v) ? msg.blocked : null, {
+          everyMs: 150,
+          onProgress: (p) => self.postMessage({ id: msg.id, type: "progress", kind: "ch-build", token: msg.token, algo: id, ...p }),
+        });
+        builds.push({ id, built, shortcuts: ch.shortcuts, ms: performance.now() - t0 });
+      }
+      self.postMessage({ id: msg.id, type: "ch-build", builds });
       return;
     }
     if (msg.type === "lab-rsp" || msg.type === "lab-homotopy" || msg.type === "lab-curvature") {
@@ -141,7 +164,17 @@ function runLab(g: CsrGraph, msg: Envelope): unknown {
   const s = msg.start ?? 0;
   const t = msg.goal ?? 0;
   if (msg.type === "lab-rsp") {
-    const r = freeEnergyRoute(g, s, t, { T: msg.T ?? 0.01, rho: msg.rho ?? 1.4, samples: msg.samples ?? 5, seed: 1, blocked });
+    const r = freeEnergyRoute(g, s, t, {
+      T: msg.T ?? 0.01,
+      rho: msg.rho ?? 1.4,
+      samples: msg.samples ?? 5,
+      seed: 1,
+      blocked,
+      snapshotMs: 110,
+      onSnapshot: msg.stream
+        ? (snap) => self.postMessage({ id: msg.id, type: "progress", kind: "rsp", token: msg.token, T: msg.T ?? 0.01, ...snap })
+        : undefined,
+    });
     return r;
   }
   // Homotopy classes plus the edge-penalty baseline (cheap enough to run live; Yen is in the benchmark).
@@ -150,7 +183,13 @@ function runLab(g: CsrGraph, msg: Envelope): unknown {
   const auto = msg.auto ? autoObstacles(g, s, t, { max: 3, blocked }) : [];
   const obstacles = [...user, ...auto].slice(0, 5);
   const autoMs = performance.now() - t0;
-  const h = homotopyRoutes(g, s, t, { K: msg.K ?? 4, obstacles, blocked });
+  self.postMessage({ id: msg.id, type: "progress", kind: "hom-holes", token: msg.token, obstacles });
+  const h = homotopyRoutes(g, s, t, {
+    K: msg.K ?? 4,
+    obstacles,
+    blocked,
+    onRoute: (route, index) => self.postMessage({ id: msg.id, type: "progress", kind: "hom-route", token: msg.token, route, index }),
+  });
   const table = crossTable(g, s, t, obstacles);
   const sig = (p: number[]) => pathSignature(g, p, table, blocked).join(",");
   const base = h.routes.length ? h.routes[0].cost : NaN;

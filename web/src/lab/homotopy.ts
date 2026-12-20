@@ -174,6 +174,8 @@ export interface HomotopyOptions {
   blocked?: Uint8Array | null;
   maxWinding?: number;
   maxStates?: number;
+  /** Called as soon as each class representative is found, class 0 (the shortest route) first. */
+  onRoute?: (route: ClassRoute, index: number) => void;
 }
 
 export function homotopyRoutes(g: CsrGraph, s: number, t: number, options: HomotopyOptions): HomotopyResult {
@@ -237,7 +239,9 @@ export function homotopyRoutes(g: CsrGraph, s: number, t: number, options: Homot
       if (new Set(path).size !== path.length) {
         skipped++;
       } else {
-        routes.push({ path, cost: gv, signature: decode(code), stretch: gv / dStar });
+        const route = { path, cost: gv, signature: decode(code), stretch: gv / dStar };
+        routes.push(route);
+        options.onRoute?.(route, routes.length - 1);
         if (routes.length >= K) break;
       }
       continue; // do not extend past the goal

@@ -2,7 +2,7 @@ import { haversine } from "../graph/haversine.ts";
 import { havNodes, type CsrGraph } from "../graph/types.ts";
 import { MinHeap } from "./heap.ts";
 import { findEdge, validatePath } from "./validate.ts";
-import { buildCh, queryCh, type ChIndex, type ChOrder } from "../lab/ch.ts";
+import { buildCh, queryCh, type ChBuildHooks, type ChIndex, type ChOrder } from "../lab/ch.ts";
 
 const chCache = new WeakMap<CsrGraph, Map<string, ChIndex>>();
 
@@ -19,7 +19,7 @@ function blockedKey(blocked: Uint8Array | null): string {
 }
 
 /** Contraction hierarchy for this graph, order and closure set, built once and cached. */
-export function chFor(g: CsrGraph, order: ChOrder, blocked: Uint8Array | null): { ch: ChIndex; built: boolean } {
+export function chFor(g: CsrGraph, order: ChOrder, blocked: Uint8Array | null, hooks?: ChBuildHooks): { ch: ChIndex; built: boolean } {
   let byKey = chCache.get(g);
   if (!byKey) {
     byKey = new Map();
@@ -28,7 +28,7 @@ export function chFor(g: CsrGraph, order: ChOrder, blocked: Uint8Array | null): 
   const key = `${order}:${blockedKey(blocked)}`;
   const hit = byKey.get(key);
   if (hit) return { ch: hit, built: false };
-  const ch = buildCh(g, order, blocked);
+  const ch = buildCh(g, order, blocked, hooks);
   byKey.set(key, ch);
   return { ch, built: true };
 }
@@ -174,6 +174,17 @@ export interface SearchResult {
   timeMs: number;
   preprocessMs: number;
   order: Uint32Array;
+  /**
+   * Road-hugging filament for each recorded settled node: the road polyline from the node it was
+   * reached from to the node itself, in travel direction. links[i] indexes linkNodes; filament i is
+   * linkNodes[links[i] .. links[i+1]). Empty for roots and when the search was not recorded.
+   * linkKind[i]: 0 = original road, 1 = chain edge (drawn through its shape points), 2 = CH shortcut arc.
+   */
+  links: Uint32Array;
+  linkNodes: Uint32Array;
+  linkKind: Uint8Array;
+  /** CH meeting node of the two upward cones, or -1. */
+  meet: number;
   optimal: boolean;
   note: string;
 }
@@ -184,6 +195,8 @@ export interface RunOptions {
   blocked?: Uint8Array | null;
   /** Precomputed at load time. Ignored when any road is closed. */
   chain?: ChainIndex | null;
+  /** Progress reports while a contraction hierarchy is built. */
+  chHooks?: ChBuildHooks;
 }
 
 interface PartialResult {
@@ -192,7 +205,106 @@ interface PartialResult {
   explored: number;
   order: number[];
   note: string;
+  /** Set by searches that know their search tree; absent means "derive from the road graph". */
+  trace?: Trace;
+  /** CH meeting node, highlighted by the overlay. */
+  meet?: number;
+  shortcutCheck?: (a: number, b: number) => boolean;
 }
+
+/** Parallel to PartialResult.order. parent[i] is the node order[i] was reached from (-1 for a root). */
+interface Trace {
+  parent: number[];
+  /** 0 forward tree, 1 backward tree. */
+  side: number[];
+  /** Graph the parents live on (the chain core for Chain Bi-A*), with via interiors. */
+  graph: CsrGraph;
+  /** Core id -> original node id, or null when the search ran on the road graph. */
+  toOrig: Uint32Array | null;
+  /** Shape points inside each edge, when the graph's own via arrays are empty (chain core). */
+  viaOff?: Uint32Array;
+  via?: Uint32Array;
+  /** Node ids parallel to order, in the trace graph's ids (core ids for chains). */
+  nodes?: ArrayLike<number>;
+}
+
+function findForwardEdge(g: CsrGraph, a: number, b: number): number {
+  for (let e = g.fwdOff[a]; e < g.fwdOff[a + 1]; e++) if (g.fwdTo[e] === b) return e;
+  return -1;
+}
+
+/** Builds the flat filament arrays for a finished result. */
+function buildLinks(g: CsrGraph, part: PartialResult): { links: Uint32Array; linkNodes: Uint32Array; linkKind: Uint8Array } {
+  const order = part.order;
+  const n = order.length;
+  const links = new Uint32Array(n + 1);
+  const kind = new Uint8Array(n);
+  const nodes: number[] = [];
+  if (!n) return { links, linkNodes: new Uint32Array(), linkKind: kind };
+  const trace = part.trace;
+  const shortcutCheck = part.shortcutCheck;
+  const settledAt = new Map<number, number>();
+  for (let i = 0; i < n; i++) if (!settledAt.has(order[i])) settledAt.set(order[i], i);
+  // Last edge that improved each node, for searches without their own trace.
+  let lastIn: Int32Array | null = null;
+  let lastOut: Int32Array | null = null;
+  if (!trace) {
+    lastIn = new Int32Array(g.n).fill(-1);
+    lastOut = new Int32Array(g.n).fill(-1);
+  }
+  for (let i = 0; i < n; i++) {
+    const u = order[i];
+    if (trace) {
+      const p = trace.parent[i];
+      const self = trace.nodes ? trace.nodes[i] : u;
+      if (p >= 0 && p !== self) {
+        const tg = trace.graph;
+        const map = (x: number) => (trace.toOrig ? trace.toOrig[x] : x);
+        const back = trace.side[i] === 1;
+        // Forward tree: edge parent -> u. Backward tree: edge u -> parent (travel direction).
+        const e = back ? findForwardEdge(tg, self, p) : findForwardEdge(tg, p, self);
+        if (e >= 0) {
+          nodes.push(map(tg.fwdTail[e]));
+          const viaOff = trace.viaOff ?? tg.viaOff;
+          const via = trace.via ?? tg.via;
+          for (let k = viaOff[e]; k < viaOff[e + 1]; k++) nodes.push(via[k]);
+          nodes.push(map(tg.fwdTo[e]));
+          kind[i] = trace.toOrig ? 1 : 0;
+        } else {
+          nodes.push(map(back ? self : p), map(back ? p : self));
+          kind[i] = 2;
+        }
+        if (!trace.toOrig && e >= 0 && kind[i] === 0 && shortcutCheck) {
+          const a = back ? self : p;
+          const b = back ? p : self;
+          if (shortcutCheck(a, b)) kind[i] = 2;
+        }
+      }
+    } else if (lastIn && lastOut) {
+      // A node is settled from the side whose tree reached it first.
+      const prev = i > 0 && order[i - 1] === u;
+      if (!prev) {
+        const a = lastIn[u];
+        const b = lastOut[u];
+        const ia = a >= 0 ? settledAt.get(g.fwdTail[a]) ?? Infinity : Infinity;
+        const ib = b >= 0 ? settledAt.get(g.fwdTo[b]) ?? Infinity : Infinity;
+        if (ia < i && ia <= ib) nodes.push(g.fwdTail[a], u);
+        else if (ib < i) nodes.push(u, g.fwdTo[b]);
+      }
+      for (let e = g.fwdOff[u]; e < g.fwdOff[u + 1]; e++) {
+        const v = g.fwdTo[e];
+        if (lastIn[v] < 0 || (settledAt.get(v) ?? Infinity) > i) lastIn[v] = e;
+      }
+      for (let r = g.revOff[u]; r < g.revOff[u + 1]; r++) {
+        const y = g.revTo[r];
+        if (lastOut[y] < 0 || (settledAt.get(y) ?? Infinity) > i) lastOut[y] = g.revFwd[r];
+      }
+    }
+    links[i + 1] = nodes.length;
+  }
+  return { links, linkNodes: Uint32Array.from(nodes), linkKind: kind };
+}
+
 
 const INF = Infinity;
 const EPS = 1e-6;
@@ -207,6 +319,10 @@ function emptyResult(id: AlgoId, optimal: boolean): SearchResult {
     timeMs: 0,
     preprocessMs: 0,
     order: new Uint32Array(),
+    links: new Uint32Array(),
+    linkNodes: new Uint32Array(),
+    linkKind: new Uint8Array(),
+    meet: -1,
     optimal,
     note: "",
   };
@@ -229,6 +345,8 @@ function finish(
       ...emptyResult(id, optimal),
       explored: part.explored,
       order: Uint32Array.from(part.order),
+      ...buildLinks(g, part),
+      meet: part.meet ?? -1,
       timeMs,
       preprocessMs,
       note: specNote,
@@ -240,6 +358,8 @@ function finish(
       ...emptyResult(id, optimal),
       explored: part.explored,
       order: Uint32Array.from(part.order),
+      ...buildLinks(g, part),
+      meet: part.meet ?? -1,
       timeMs,
       preprocessMs,
       note: specNote ? `${specNote} · rejected: ${check.reason}` : `rejected: ${check.reason}`,
@@ -254,6 +374,8 @@ function finish(
     timeMs,
     preprocessMs,
     order: Uint32Array.from(part.order),
+    ...buildLinks(g, part),
+    meet: part.meet ?? -1,
     optimal,
     note: specNote,
   };
@@ -296,6 +418,7 @@ function bestFirst(
   const priority = (node: number): number => (mode === "greedy" ? hAt(node) : gCost[node] + weight * hAt(node));
   heap.decrease(start, priority(start));
   const order: number[] = [];
+  const tParent: number[] = [];
   let explored = 0;
   let guard = 0;
   const limit = n + 2;
@@ -305,9 +428,12 @@ function bestFirst(
     if (settled[u]) continue;
     settled[u] = 1;
     explored++;
-    if (record) order.push(u);
+    if (record) {
+      order.push(u);
+      tParent.push(prev[u] >= 0 ? g.fwdTail[prev[u]] : -1);
+    }
     if (u === goal) {
-      return { found: true, path: walkPrev(g, prev, start, goal), explored, order, note: "" };
+      return { found: true, path: walkPrev(g, prev, start, goal), explored, order, trace: traceOf(g, tParent, order), note: "" };
     }
     const admissible = hAt(u);
     if ((mode === "dijkstra" || mode === "astar") && gCost[u] + admissible >= bound) break;
@@ -327,7 +453,11 @@ function bestFirst(
       }
     }
   }
-  return { found: false, path: [], explored, order, note: "" };
+  return { found: false, path: [], explored, order, trace: traceOf(g, tParent, order), note: "" };
+}
+
+function traceOf(g: CsrGraph, parent: number[], nodes?: number[]): Trace {
+  return { parent, side: parent.map(() => 0), graph: g, toOrig: null, nodes };
 }
 
 function walkPrev(g: CsrGraph, prev: Int32Array, start: number, meet: number): number[] {
@@ -468,6 +598,8 @@ function bidirectional(
   };
 
   const order: number[] = [];
+  const tParent: number[] = [];
+  const tSide: number[] = [];
   let explored = 0;
 
   const settleF = () => {
@@ -475,7 +607,11 @@ function bidirectional(
     if (doneF[u]) return;
     doneF[u] = 1;
     explored++;
-    if (record) order.push(u);
+    if (record) {
+      order.push(u);
+      tParent.push(prev[u] >= 0 ? g.fwdTail[prev[u]] : -1);
+      tSide.push(0);
+    }
     consider(u);
     for (let e = g.fwdOff[u]; e < g.fwdOff[u + 1]; e++) {
       if (blocked && blocked[g.fwdSeg[e]]) continue;
@@ -496,7 +632,12 @@ function bidirectional(
     if (doneB[x]) return;
     doneB[x] = 1;
     explored++;
-    if (record) order.push(x);
+    if (record) {
+      order.push(x);
+      // Backward parent: the node that relaxed x, i.e. the head of the last edge that improved x.
+      tParent.push(next[x] >= 0 ? g.fwdTo[next[x]] : -1);
+      tSide.push(1);
+    }
     consider(x);
     for (let r = g.revOff[x]; r < g.revOff[x + 1]; r++) {
       if (blocked && blocked[g.revSeg[r]]) continue;
@@ -524,12 +665,13 @@ function bidirectional(
     else settleB();
   }
 
-  if (meet < 0 || bestOrig >= INF) return { found: false, path: [], explored, order, note: "" };
+  const trace: Trace = { parent: tParent, side: tSide, graph: g, toOrig: null, nodes: order };
+  if (meet < 0 || bestOrig >= INF) return { found: false, path: [], explored, order, trace, note: "" };
   const up = walkToRoot(g, prev, meet);
   const down = walkToTip(g, next, meet);
-  if (!up || !down) return { found: false, path: [], explored, order, note: "" };
-  if (!ends && (up.root !== start || down.tip !== goal)) return { found: false, path: [], explored, order, note: "" };
-  return { found: true, path: up.path.concat(down.path.slice(1)), explored, order, note: "" };
+  if (!up || !down) return { found: false, path: [], explored, order, trace, note: "" };
+  if (!ends && (up.root !== start || down.tip !== goal)) return { found: false, path: [], explored, order, trace, note: "" };
+  return { found: true, path: up.path.concat(down.path.slice(1)), explored, order, trace, note: "" };
 }
 
 export interface AltData {
@@ -642,15 +784,27 @@ function greedySprint(
   return bestFirst(g, start, goal, blocked, "greedy", INF, null, haversineTo(g, goal), record);
 }
 
+/** Chain parents are core ids on the packed junction graph; its via arrays hold original nodes. */
+function coreTrace(trace: Trace | undefined, pack: CorePack): Trace | undefined {
+  if (!trace) return undefined;
+  return { parent: trace.parent, side: trace.side, graph: pack.g, toOrig: pack.toOrig, viaOff: pack.viaOff, via: pack.via, nodes: trace.nodes };
+}
+
+function concatTrace(a?: Trace, b?: Trace): Trace | undefined {
+  if (!a || !b) return a ?? b;
+  return { parent: a.parent.concat(b.parent), side: a.side.concat(b.side), graph: a.graph, toOrig: a.toOrig, nodes: a.nodes && b.nodes ? [...Array.from(a.nodes), ...Array.from(b.nodes)] : undefined };
+}
+
 function boundedAstar(g: CsrGraph, start: number, goal: number, blocked: Uint8Array | null, record: boolean): PartialResult {
   const sprint = greedySprint(g, start, goal, blocked, record);
   const bound = sprint.found ? validatePath(g, sprint.path, start, goal, blocked).cost : INF;
   const astar = bestFirst(g, start, goal, blocked, "astar", bound, null, haversineTo(g, goal), record);
   const order = sprint.order.concat(astar.order);
+  const trace = concatTrace(sprint.trace, astar.trace);
   const explored = sprint.explored + astar.explored;
-  if (astar.found) return { ...astar, order, explored, note: "" };
-  if (sprint.found && bound < INF) return { ...sprint, order, explored, note: "" };
-  return { found: false, path: [], explored, order, note: "" };
+  if (astar.found) return { ...astar, order, trace, explored, note: "" };
+  if (sprint.found && bound < INF) return { ...sprint, order, trace, explored, note: "" };
+  return { found: false, path: [], explored, order, trace, note: "" };
 }
 
 function corridorAstar(g: CsrGraph, start: number, goal: number, blocked: Uint8Array | null, record: boolean): PartialResult {
@@ -683,6 +837,7 @@ function corridorAstar(g: CsrGraph, start: number, goal: number, blocked: Uint8A
     ...astar,
     explored: sprint.explored + astar.explored,
     order: sprint.order.concat(astar.order),
+    trace: concatTrace(sprint.trace, astar.trace),
     note: "",
   };
 }
@@ -1107,6 +1262,7 @@ function chainOnIndex(g: CsrGraph, index: ChainIndex, start: number, goal: numbe
     },
   );
   const order = search.order.map((coreId) => index.pack.toOrig[coreId]);
+  const trace = coreTrace(search.trace, index.pack);
   let bestPath: number[] | null = direct;
   let bestCost = direct ? pathWeight(g, direct) : INF;
   if (search.found && search.path.length > 0) {
@@ -1128,8 +1284,8 @@ function chainOnIndex(g: CsrGraph, index: ChainIndex, start: number, goal: numbe
       }
     }
   }
-  if (!bestPath || bestCost >= INF) return { found: false, path: [], explored: search.explored, order, note };
-  return { found: true, path: bestPath, explored: search.explored, order, note };
+  if (!bestPath || bestCost >= INF) return { found: false, path: [], explored: search.explored, order, trace, note };
+  return { found: true, path: bestPath, explored: search.explored, order, trace, note };
 }
 
 function lowest(hopsList: Hop[], core: number): Hop | null {
@@ -1157,13 +1313,15 @@ function chainPinned(g: CsrGraph, start: number, goal: number, blocked: Uint8Arr
   const ct = pack.origToCore[goal];
   if (cs < 0 || ct < 0) return { found: false, path: [], explored: 0, order: [], note: "" };
   const search = bidirectional(pack.g, cs, ct, null, true, (node, target) => havNodes(pack.g, node, target), record);
-  if (!search.found) return { ...search, note: `${pack.g.n} junctions / ${g.n} nodes` };
+  if (!search.found)
+    return { ...search, order: search.order.map((coreId) => pack.toOrig[coreId]), trace: coreTrace(search.trace, pack), note: `${pack.g.n} junctions / ${g.n} nodes` };
   const path = unpackCore(pack, search.path);
   return {
     found: path.length > 0,
     path,
     explored: search.explored,
     order: search.order.map((coreId) => pack.toOrig[coreId]),
+    trace: coreTrace(search.trace, pack),
     note: `${pack.g.n} junctions / ${g.n} nodes`,
   };
 }
@@ -1220,7 +1378,7 @@ export function runAlgorithm(
 
   if (id === "ch-ed" || id === "ch-curv" || id === "ch-hybrid") {
     const order: ChOrder = id === "ch-ed" ? "edge-difference" : id === "ch-curv" ? "curvature" : "hybrid";
-    const { ch, built } = chFor(g, order, hasBlocked(blocked) ? blocked : null);
+    const { ch, built } = chFor(g, order, hasBlocked(blocked) ? blocked : null, options.chHooks);
     const t1 = performance.now();
     const q = queryCh(ch, start, goal, record);
     const part: PartialResult = {
@@ -1228,6 +1386,14 @@ export function runAlgorithm(
       path: q.path,
       explored: q.settled,
       order: q.order,
+      trace: {
+        parent: q.parent,
+        side: q.side,
+        graph: g,
+        toOrig: null,
+      },
+      meet: q.meet,
+      shortcutCheck: (a: number, b: number) => (ch.mid.get(a * ch.n + b) ?? -1) >= 0,
       note: `${ch.shortcuts.toLocaleString()} shortcuts`,
     };
     return finish(id, true, g, start, goal, part, blocked, performance.now() - t1, built ? ch.prepMs : 0);

@@ -5,7 +5,7 @@ import { nearestSegment, snapToNode } from "./graph/build.ts";
 import { assertCoverage, fetchTiles, reversePlace, searchCity, shortPlace, type Bbox, type GeocodeHit } from "./graph/load.ts";
 import { TILE_DEG, expandBox, tileKey, unionBox, type Coverage } from "./graph/tiles.ts";
 import type { CsrGraph } from "./graph/types.ts";
-import { Overlay, type LabLine, type LabPoint } from "./overlay.ts";
+import { Overlay, type LabCanvasLine, type LabLine, type LabPoint } from "./overlay.ts";
 import type { RspResult } from "./lab/rsp.ts";
 import type { Obstacle } from "./lab/homotopy.ts";
 import { ALGORITHMS, type AlgoId, type SearchResult } from "./search/algorithms.ts";
@@ -88,6 +88,25 @@ let hashTimer = 0;
 const rpcWait = new Map<number, (msg: WorkerReply) => void>();
 let rpcSeq = 0;
 
+interface ProgressMsg extends WorkerReply {
+  kind: "ch-build" | "rsp" | "hom-holes" | "hom-route";
+  token?: number;
+  algo?: AlgoId;
+  contracted?: number;
+  total?: number;
+  shortcuts?: number;
+  nodes?: Uint32Array;
+  arcs?: Uint32Array;
+  phase?: "back" | "fwd";
+  sweeps?: number;
+  T?: number;
+  edges?: Uint32Array;
+  flow?: Float32Array;
+  obstacles?: Obstacle[];
+  route?: { path: number[]; cost: number; signature: number[]; stretch: number };
+  index?: number;
+}
+
 interface WorkerReply {
   id: number;
   type: string;
@@ -132,12 +151,14 @@ function cancelSearch(): void {
 
 function clearResults(): void {
   cancelSearch();
+  raceLive = false;
   playNoted = false;
   results = [];
   shown = 0;
   pauseBtn.textContent = "Pause";
   renderTable();
   syncOverlay(true);
+  renderLab();
 }
 
 function newRun(): void {
@@ -279,6 +300,10 @@ function ensureWorker(): Worker {
     worker = new Worker(new URL("./search/worker.ts", import.meta.url), { type: "module" });
     worker.onmessage = (ev: MessageEvent<WorkerReply>) => {
       const reply = ev.data;
+      if (reply.type === "progress") {
+        onProgress(reply as ProgressMsg);
+        return;
+      }
       const waiter = rpcWait.get(reply.id);
       if (!waiter) return;
       rpcWait.delete(reply.id);
@@ -618,6 +643,15 @@ async function race(): Promise<void> {
   playing = false;
   const token = ++runToken;
   try {
+    const chAlgos = algos.filter((id) => id.startsWith("ch-") && selected.has(id));
+    if (chAlgos.length) {
+      // Build (or fetch cached) hierarchies first, streaming contraction progress to the map.
+      chLive = { nodes: [], arcs: [], label: "" };
+      await rpc({ type: "ch-build", algos: chAlgos, blocked, graphId, blockKey: blockKey(), token });
+      chLive = null;
+      overlay.setLabCanvas({ lines: [], dots: [], dotColor: "#fff", peak: -1 });
+      if (token !== runToken) return;
+    }
     const reply = await rpc({
       type: "run",
       start: startNode,
@@ -633,6 +667,7 @@ async function race(): Promise<void> {
     refCost = ref ? ref.cost : null;
     results = all.filter((r) => selected.has(r.id));
     shown = 0;
+    raceLive = true;
     playing = true;
     playNoted = false;
     pauseBtn.textContent = "Pause";
@@ -658,6 +693,8 @@ function tick(): void {
       pauseBtn.textContent = "Pause";
       if (!playNoted) {
         playNoted = true;
+        raceLive = false;
+        renderLab();
         say("Playback finished.");
       }
     }
@@ -922,6 +959,10 @@ function syncLabButtons(): void {
 
 function resetLab(dropHoles: boolean): void {
   labSeq++;
+  labLiveLines = [];
+  homStream = [];
+  annealToken++;
+  annealRunning = false;
   labModeLines = [];
   labCurvLines = [];
   labAutoHoles = [];
@@ -953,7 +994,10 @@ function renderLab(): void {
   if (labMode === "hom") {
     for (const h of labAutoHoles) points.push({ lat: h.lat, lng: h.lng, color: h.source === "closure" ? "#fb923c" : "#fbbf24" });
   }
-  overlay.setLab([...labCurvLines, ...labModeLines], points);
+  const dim = raceLive || labMode !== "off";
+  const curv = dim ? labCurvLines.map((l) => ({ ...l, opacity: l.opacity * 0.35 })) : labCurvLines;
+  overlay.setLab([...curv, ...labModeLines], points, holeRays());
+  if (!chLive) syncLabCanvas();
 }
 
 function edgeLine(g: CsrGraph, e: number): number[][] {
@@ -988,6 +1032,7 @@ async function runLab(): Promise<void> {
       if (seq !== labSeq) return;
       const c = reply.lab as { seg: Float64Array; mean: number; min: number; max: number; junctions: number; cells: { tri: number; quad: number; pent: number }; timeMs: number };
       labCurvLines = curvatureLines(g, c.seg);
+      fadeInCurvature(seq);
       let neg = 0;
       let n = 0;
       for (const f of c.seg) {
@@ -1010,14 +1055,23 @@ async function runLab(): Promise<void> {
     }
     if (labMode === "rsp") {
       const T = labTemperature();
-      const reply = await rpc({ type: "lab-rsp", ...common, start: startNode, goal: goalNode, T, rho: 1.4, samples: 6 });
+      labModeLines = [];
+      renderLab();
+      const reply = await rpc({ type: "lab-rsp", ...common, start: startNode, goal: goalNode, T, rho: 1.4, samples: 6, token: seq, stream: true });
       if (seq !== labSeq) return;
       showRsp(g, reply.lab as RspResult);
     } else {
       const obstacles = [...labHoles, ...closureHoles()];
-      const reply = await rpc({ type: "lab-homotopy", ...common, start: startNode, goal: goalNode, K: Number(labK.value), obstacles, auto: labAuto.checked });
+      const reply = await rpc({ type: "lab-homotopy", ...common, start: startNode, goal: goalNode, K: Number(labK.value), obstacles, auto: labAuto.checked, token: seq });
       if (seq !== labSeq) return;
-      showClasses(g, reply.lab as HomReply);
+      // Let the streamed reveals finish, then hand the routes to the map layers.
+      setTimeout(() => {
+        if (seq !== labSeq || labMode !== "hom") return;
+        labLiveLines = [];
+        syncLabCanvas();
+        showClasses(g, reply.lab as HomReply);
+        renderLab();
+      }, 520);
     }
     renderLab();
   } catch (err) {
@@ -1121,6 +1175,11 @@ for (const [id, mode] of [
   document.querySelector<HTMLButtonElement>(id)!.addEventListener("click", () => {
     labMode = labMode === mode ? "off" : mode;
     if (labMode === "off") labModeLines = [];
+    labLiveLines = [];
+    homStream = [];
+    annealToken++;
+    annealRunning = false;
+    syncLabCanvas();
     syncLabButtons();
     renderLab();
     void runLab();
@@ -1159,3 +1218,189 @@ labK.addEventListener("input", () => {
 });
 for (const el of [labAuto, labClosureHoles]) el.addEventListener("change", () => labMode === "hom" && void runLab());
 syncLabButtons();
+
+// ---------------------------------------------------------------------------
+// Live views: CH contraction progress, streamed lab results, annealing.
+
+let raceLive = false;
+let chLive: { nodes: number[]; arcs: number[][]; label: string } | null = null;
+let labLiveLines: LabCanvasLine[] = [];
+let homStream: { path: number[]; at: number }[] = [];
+let homStreamFrame = 0;
+let annealToken = 0;
+let annealPaused = false;
+let annealRunning = false;
+
+const CH_COLOURS: Record<string, string> = { "ch-ed": "#e879f9", "ch-curv": "#2dd4bf", "ch-hybrid": "#facc15" };
+
+function onProgress(msg: ProgressMsg): void {
+  const g = graph;
+  if (!g) return;
+  if (msg.kind === "ch-build") {
+    if (!chLive) return;
+    const nodes = msg.nodes ?? new Uint32Array();
+    chLive.nodes.push(...nodes);
+    if (chLive.nodes.length > 4000) chLive.nodes.splice(0, chLive.nodes.length - 4000);
+    const arcs = msg.arcs ?? new Uint32Array();
+    for (let i = 0; i + 2 < arcs.length; i += 3) chLive.arcs.push([arcs[i], arcs[i + 2], arcs[i + 1]]);
+    if (chLive.arcs.length > 1500) chLive.arcs.splice(0, chLive.arcs.length - 1500);
+    const pct = msg.total ? (100 * (msg.contracted ?? 0)) / msg.total : 0;
+    const name = ALGORITHMS.find((a) => a.id === msg.algo)?.name ?? "CH";
+    say("" + name + ": contracting… " + pct.toFixed(0) + "% of " + g.n.toLocaleString() + " nodes, " + (msg.shortcuts ?? 0).toLocaleString() + " shortcuts.");
+    const colour = CH_COLOURS[msg.algo ?? ""] ?? "#fff";
+    const lines: LabCanvasLine[] = chLive.arcs.map((a) => ({ nodes: a, color: colour, width: 1.4, opacity: 0.55 }));
+    overlay.setLabCanvas({ lines, dots: chLive.nodes.slice(-1200), dotColor: "#ffffff", peak: -1 });
+    return;
+  }
+  if (msg.token !== labSeq) return;
+  if (msg.kind === "rsp" && labMode === "rsp" && msg.edges && msg.flow) {
+    labModeLines = flowLines(g, msg.edges, msg.flow, msg.phase === "back");
+    renderLab();
+    labOut.textContent = "T = " + (msg.T ?? 0).toPrecision(2) + " · " + (msg.phase === "back" ? "backward" : "forward") + " sweep " + (msg.sweeps ?? 0).toLocaleString() + " · settling the probability field…";
+    return;
+  }
+  if (msg.kind === "hom-holes" && labMode === "hom") {
+    labAutoHoles = (msg.obstacles ?? []).filter((o) => o.source !== "user");
+    homStream = [];
+    labLiveLines = [];
+    syncLabCanvas();
+    renderLab();
+    return;
+  }
+  if (msg.kind === "hom-route" && labMode === "hom" && msg.route) {
+    homStream.push({ path: msg.route.path, at: performance.now() });
+    animateHomStream();
+  }
+}
+
+function animateHomStream(): void {
+  if (homStreamFrame) return;
+  const step = () => {
+    homStreamFrame = 0;
+    const now = performance.now();
+    let busy = false;
+    labLiveLines = homStream.map((r, i) => {
+      const reveal = Math.min(1, (now - r.at) / 450);
+      if (reveal < 1) busy = true;
+      return { nodes: r.path, color: CLASS_COLOURS[i % CLASS_COLOURS.length], width: i === 0 ? 5 : 3.5, opacity: 0.95, reveal };
+    });
+    labModeLines = [];
+    syncLabCanvas();
+    renderLab();
+    if (busy) homStreamFrame = requestAnimationFrame(step);
+  };
+  homStreamFrame = requestAnimationFrame(step);
+}
+
+function syncLabCanvas(): void {
+  overlay.setLabCanvas({ lines: chLive ? overlay.labCanvas.lines : labLiveLines, dots: chLive ? overlay.labCanvas.dots : [], dotColor: "#fff", peak: -1 });
+}
+
+/** Flow heat lines. During the backward sweeps the values are a normalised reach weight, shown dimmer. */
+function flowLines(g: CsrGraph, edges: Uint32Array, flow: ArrayLike<number>, partial: boolean): LabLine[] {
+  const steps = [0.002, 0.01, 0.03, 0.1, 0.25, 0.5, 0.8];
+  const colours = ["#3b0764", "#6d28d9", "#a21caf", "#db2777", "#f97316", "#facc15", "#fef9c3"];
+  const buckets: number[][][][] = steps.map(() => []);
+  let mx = 0;
+  if (partial) for (let i = 0; i < flow.length; i++) mx = Math.max(mx, flow[i]);
+  for (let i = 0; i < edges.length; i++) {
+    const f = partial ? (mx > 0 ? (flow[i] / mx) * 0.3 : 0) : flow[i];
+    let b = -1;
+    for (let j = 0; j < steps.length; j++) if (f >= steps[j]) b = j;
+    if (b >= 0) buckets[b].push(edgeLine(g, edges[i]));
+  }
+  const lines: LabLine[] = [];
+  buckets.forEach((coords, j) => {
+    if (coords.length) lines.push({ coords, color: colours[j], width: 2 + j * 0.9, opacity: partial ? 0.6 : 0.9 });
+  });
+  return lines;
+}
+
+/** Dashed reference rays: north from each hole, the ray the crossing count is measured against. */
+function holeRays(): LabLine[] {
+  if (labMode !== "hom" || !graph) return [];
+  const holes = [...labHoles, ...labAutoHoles];
+  if (!holes.length) return [];
+  let north = -90;
+  for (let i = 0; i < graph.n; i++) if (graph.lat[i] > north) north = graph.lat[i];
+  return [
+    {
+      coords: holes.map((h) => [
+        [h.lng, h.lat],
+        [h.lng, Math.max(north, h.lat) + 0.002],
+      ]),
+      color: "#fde68a",
+      width: 1.2,
+      opacity: 0.55,
+    },
+  ];
+}
+
+async function anneal(): Promise<void> {
+  const btn = document.querySelector<HTMLButtonElement>("#lab-anneal")!;
+  if (annealRunning) {
+    annealPaused = !annealPaused;
+    btn.textContent = annealPaused ? "Resume anneal" : "Pause anneal";
+    return;
+  }
+  if (!graph || startNode === null || goalNode === null) {
+    say("Load roads and place both pins before annealing.");
+    return;
+  }
+  if (labMode !== "rsp") {
+    labMode = "rsp";
+    syncLabButtons();
+  }
+  annealRunning = true;
+  annealPaused = false;
+  btn.setAttribute("aria-pressed", "true");
+  btn.textContent = "Pause anneal";
+  const mine = ++annealToken;
+  const steps = 28;
+  const hot = Math.log10(0.3);
+  const cold = Math.log10(0.0005);
+  try {
+    for (let k = 0; k <= steps; k++) {
+      while (annealPaused && mine === annealToken) await new Promise((r) => setTimeout(r, 120));
+      if (mine !== annealToken || labMode !== "rsp") break;
+      const T = 10 ** (hot + ((cold - hot) * k) / steps);
+      labT.value = String(Math.round(((Math.log10(T) + 4) / 3.5) * 100));
+      syncLabButtons();
+      const seq = ++labSeq;
+      const g = graph;
+      const reply = await rpc({ type: "lab-rsp", graphId, blocked, start: startNode, goal: goalNode, T, rho: 1.4, samples: k === steps ? 6 : 0, token: seq, stream: k === 0 });
+      if (mine !== annealToken || seq !== labSeq) break;
+      showRsp(g, reply.lab as RspResult);
+      renderLab();
+      await new Promise((r) => setTimeout(r, 160));
+    }
+  } catch (err) {
+    labOut.textContent = "Anneal failed: " + (err as Error).message;
+  }
+  if (mine === annealToken) {
+    annealRunning = false;
+    annealPaused = false;
+    btn.setAttribute("aria-pressed", "false");
+    btn.textContent = "Anneal";
+  }
+}
+
+document.querySelector<HTMLButtonElement>("#lab-anneal")!.addEventListener("click", () => void anneal());
+
+/** Curvature sweep: fade the colour overlay in over ~600 ms by stepping its opacity. */
+function fadeInCurvature(seq: number): void {
+  const target = labCurvLines.map((l) => l.opacity);
+  const t0 = performance.now();
+  const step = () => {
+    if (seq !== labSeq || !labCurv) return;
+    const f = Math.min(1, (performance.now() - t0) / 600);
+    const e = 1 - (1 - f) * (1 - f);
+    const lines = labCurvLines;
+    labCurvLines = lines.map((l, i) => ({ ...l, opacity: target[i] * e }));
+    renderLab();
+    labCurvLines = lines;
+    if (f < 1) requestAnimationFrame(step);
+    else renderLab();
+  };
+  requestAnimationFrame(step);
+}
