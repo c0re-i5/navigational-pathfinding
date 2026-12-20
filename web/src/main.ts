@@ -159,9 +159,37 @@ function showRunHint(on: boolean): void {
   document.querySelector<HTMLElement>("#run-hint")!.hidden = !on;
 }
 
+/** True while a synchronous preprocessing build (CH / Arc Flags) occupies the worker. */
+let blockingBuild = false;
+/** Set after the worker is terminated; the next request re-seeds it with the loaded graph. */
+let workerNeedsGraph = false;
+
+/**
+ * A CH build runs synchronously inside the worker, so a posted "cancel" would sit in its queue
+ * until the build finishes (many minutes for CH · curvature on a big load). Terminating the worker
+ * stops it instantly; it is respawned and re-seeded from the main-thread copy of the graph.
+ */
+function terminateWorker(): void {
+  if (worker) worker.terminate();
+  worker = null;
+  blockingBuild = false;
+  const waiters = [...rpcWait.values()];
+  rpcWait.clear();
+  for (const w of waiters) w({ id: -1, type: "cancelled" });
+  workerNeedsGraph = !!graph;
+  chLive = null;
+  chFadeFrame = 0;
+  overlay.setLabCanvas({ lines: [], dots: [], dotColor: "#fff", peak: -1 });
+  pauseBtn.textContent = "Pause";
+}
+
 function cancelSearch(): void {
   runToken++;
   playing = false;
+  if (blockingBuild) {
+    terminateWorker();
+    return;
+  }
   if (worker) worker.postMessage({ type: "cancel", id: ++rpcSeq });
 }
 
@@ -337,7 +365,13 @@ function rpc(msg: Record<string, unknown>): Promise<WorkerReply> {
       if (reply.type === "error") reject(new Error(reply.message ?? "Search failed"));
       else resolve(reply);
     });
-    ensureWorker().postMessage({ ...msg, id });
+    const w = ensureWorker();
+    if (workerNeedsGraph && graph && !loading && msg.type !== "restore" && msg.type !== "reset") {
+      workerNeedsGraph = false;
+      w.postMessage({ type: "restore", graph, graphId, id: -1 });
+    }
+    if (msg.type === "reset") workerNeedsGraph = false;
+    w.postMessage({ ...msg, id });
   });
 }
 
@@ -655,6 +689,7 @@ async function race(): Promise<void> {
   }
   // Dijkstra always runs as the hidden reference for Δ%; it is only drawn and listed when checked.
   const algos = ALGORITHMS.map((a) => a.id).filter((id) => id === "dijkstra" || selected.has(id));
+  if (blockingBuild) terminateWorker();
   say("Searching…");
   playing = false;
   const token = ++runToken;
@@ -662,16 +697,44 @@ async function race(): Promise<void> {
     const chAlgos = algos.filter((id) => id.startsWith("ch-") && selected.has(id));
     if (chAlgos.length) {
       // Build (or fetch cached) hierarchies first, streaming contraction progress to the map.
-      chLive = { nodes: [], arcs: [], label: "" };
-      await rpc({ type: "ch-build", algos: chAlgos, blocked, graphId, blockKey: blockKey(), token });
+      chLive = { nodes: [], arcs: [] };
+      blockingBuild = true;
+      pauseBtn.textContent = "Stop";
+      chWarn = chAlgos.includes("ch-curv") && graph.n > 80000;
+      if (chWarn) say(`CH · curvature on ${graph.n.toLocaleString()} nodes takes several minutes — hit Stop or uncheck it to skip.`);
+      let built: WorkerReply;
+      try {
+        built = await rpc({ type: "ch-build", algos: chAlgos, blocked, graphId, blockKey: blockKey(), token });
+      } finally {
+        blockingBuild = false;
+        chWarn = false;
+        pauseBtn.textContent = "Pause";
+      }
       chLive = null;
+      chFadeFrame = 0;
+      if (built.type === "cancelled" || token !== runToken) {
+        overlay.setLabCanvas({ lines: [], dots: [], dotColor: "#fff", peak: -1 });
+        say("Preprocessing stopped.");
+        return;
+      }
       overlay.setLabCanvas({ lines: [], dots: [], dotColor: "#fff", peak: -1 });
       if (token !== runToken) return;
     }
     if (selected.has("arc-flags")) {
-      await rpc({ type: "af-build", blocked, graphId, blockKey: blockKey(), token });
+      blockingBuild = true;
+      pauseBtn.textContent = "Stop";
+      let builtAf: WorkerReply;
+      try {
+        builtAf = await rpc({ type: "af-build", blocked, graphId, blockKey: blockKey(), token });
+      } finally {
+        blockingBuild = false;
+        pauseBtn.textContent = "Pause";
+      }
       overlay.setLabCanvas({ lines: [], dots: [], dotColor: "#fff", peak: -1 });
-      if (token !== runToken) return;
+      if (builtAf.type === "cancelled" || token !== runToken) {
+        say("Preprocessing stopped.");
+        return;
+      }
     }
     const reply = await rpc({
       type: "run",
@@ -852,6 +915,11 @@ modeBtn.addEventListener("click", () => {
 
 document.querySelector("#race")!.addEventListener("click", race);
 pauseBtn.addEventListener("click", () => {
+  if (blockingBuild) {
+    cancelSearch();
+    say("Preprocessing stopped.");
+    return;
+  }
   if (!results.length) return;
   playing = !playing;
   pauseBtn.textContent = playing ? "Pause" : "Play";
@@ -1324,13 +1392,40 @@ syncLabButtons();
 // Live views: CH contraction progress, streamed lab results, annealing.
 
 let raceLive = false;
-let chLive: { nodes: number[]; arcs: number[][]; label: string } | null = null;
+let chLive: { nodes: { id: number; at: number }[]; arcs: { nodes: number[]; at: number }[] } | null = null;
+let chFadeFrame = 0;
+let chWarn = false;
+/** Contraction points and local shortcuts fade out over this long. */
+const CH_FADE_MS = 1100;
+const CH_MAX_ARCS = 80;
+const CH_LOCAL_DEG = 0.015;
 let labLiveLines: LabCanvasLine[] = [];
 let homStream: { path: number[]; at: number }[] = [];
 let homStreamFrame = 0;
 let annealToken = 0;
 let annealPaused = false;
 let annealRunning = false;
+
+let chLiveColour = "#fff";
+
+/** Draws recently contracted nodes and short local shortcuts, fading with age; keeps animating while anything is fading. */
+function drawChLive(): void {
+  const live = chLive;
+  if (!live) return;
+  const now = performance.now();
+  live.nodes = live.nodes.filter((p) => now - p.at < CH_FADE_MS);
+  live.arcs = live.arcs.filter((a) => now - a.at < CH_FADE_MS);
+  void chLiveColour;
+  const lines: LabCanvasLine[] = [];
+  const alpha = Float32Array.from(live.nodes, (p) => 1 - (now - p.at) / CH_FADE_MS);
+  overlay.setLabCanvas({ lines, dots: live.nodes.map((p) => p.id), dotAlpha: alpha, dotColor: "#ffffff", peak: -1 });
+  if ((live.nodes.length || live.arcs.length) && !chFadeFrame) {
+    chFadeFrame = requestAnimationFrame(() => {
+      chFadeFrame = 0;
+      drawChLive();
+    });
+  }
+}
 
 const CH_COLOURS: Record<string, string> = { "ch-ed": "#e879f9", "ch-curv": "#2dd4bf", "ch-hybrid": "#facc15" };
 
@@ -1339,18 +1434,29 @@ function onProgress(msg: ProgressMsg): void {
   if (!g) return;
   if (msg.kind === "ch-build") {
     if (!chLive) return;
+    const now = performance.now();
     const nodes = msg.nodes ?? new Uint32Array();
-    chLive.nodes.push(...nodes);
-    if (chLive.nodes.length > 4000) chLive.nodes.splice(0, chLive.nodes.length - 4000);
+    for (let i = 0; i < nodes.length; i++) chLive.nodes.push({ id: nodes[i], at: now });
     const arcs = msg.arcs ?? new Uint32Array();
-    for (let i = 0; i + 2 < arcs.length; i += 3) chLive.arcs.push([arcs[i], arcs[i + 2], arcs[i + 1]]);
-    if (chLive.arcs.length > 1500) chLive.arcs.splice(0, chLive.arcs.length - 1500);
+    for (let i = 0; i + 2 < arcs.length; i += 3) {
+      const u = arcs[i];
+      const x = arcs[i + 1];
+      // Only short, local shortcuts: long-range chords would flash across the whole map.
+      const dLat = g.lat[u] - g.lat[x];
+      const dLng = (g.lng[u] - g.lng[x]) * Math.cos((g.lat[u] * Math.PI) / 180);
+      if (dLat * dLat + dLng * dLng > CH_LOCAL_DEG * CH_LOCAL_DEG) continue;
+      chLive.arcs.push({ nodes: [u, arcs[i + 2], x], at: now });
+    }
+    if (chLive.arcs.length > CH_MAX_ARCS) chLive.arcs.splice(0, chLive.arcs.length - CH_MAX_ARCS);
+    if (chLive.nodes.length > 1200) chLive.nodes.splice(0, chLive.nodes.length - 1200);
     const pct = msg.total ? (100 * (msg.contracted ?? 0)) / msg.total : 0;
     const name = ALGORITHMS.find((a) => a.id === msg.algo)?.name ?? "CH";
-    say("" + name + ": contracting… " + pct.toFixed(0) + "% of " + g.n.toLocaleString() + " nodes, " + (msg.shortcuts ?? 0).toLocaleString() + " shortcuts.");
-    const colour = CH_COLOURS[msg.algo ?? ""] ?? "#fff";
-    const lines: LabCanvasLine[] = chLive.arcs.map((a) => ({ nodes: a, color: colour, width: 1.4, opacity: 0.55 }));
-    overlay.setLabCanvas({ lines, dots: chLive.nodes.slice(-1200), dotColor: "#ffffff", peak: -1 });
+    say(
+      "" + name + ": contracting… " + pct.toFixed(0) + "% of " + g.n.toLocaleString() + " nodes, " + (msg.shortcuts ?? 0).toLocaleString() + " shortcuts." +
+        (chWarn ? " This can take several minutes — hit Stop to cancel." : ""),
+    );
+    chLiveColour = CH_COLOURS[msg.algo ?? ""] ?? "#fff";
+    drawChLive();
     return;
   }
   if (msg.kind === "af-build") {

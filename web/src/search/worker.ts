@@ -28,6 +28,7 @@ interface Envelope {
   algos?: AlgoId[];
   blocked?: Uint8Array | null;
   graphId?: number;
+  graph?: CsrGraph;
   blockKey?: string;
   T?: number;
   rho?: number;
@@ -89,6 +90,15 @@ self.onmessage = (ev: MessageEvent<Envelope>) => {
         return;
       }
       self.postMessage({ id: msg.id, type: msg.type, lab: runLab(graph, msg) });
+      return;
+    }
+    if (msg.type === "restore") {
+      // Re-seed a freshly spawned worker after the previous one was terminated mid-build.
+      graph = msg.graph ?? null;
+      graphId = msg.graphId ?? 0;
+      chain = graph && graph.fwdTo.length ? prepareChain(graph, null) : null;
+      altCache = null;
+      self.postMessage({ id: msg.id, type: "restored" });
       return;
     }
     if (msg.type === "reset") {

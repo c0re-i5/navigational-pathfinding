@@ -55,7 +55,7 @@ export interface ChBuildProgress {
   shortcuts: number;
   /** Nodes contracted since the previous report, in contraction order. */
   nodes: Uint32Array;
-  /** Shortcut arcs added since the previous report, as flat triples [u, x, middle, ...]. */
+  /** Sample of shortcut arcs added since the previous report, as flat triples [u, x, middle, ...]. */
   arcs: Uint32Array;
 }
 
@@ -166,6 +166,13 @@ export function buildCh(g: CsrGraph, order: ChOrder, blocked: Uint8Array | null 
   let shortcuts = 0;
   let recentNodes: number[] = [];
   let recentArcs: number[] = [];
+  // Progress reports carry only a small sample, so a hub that adds thousands of shortcuts in one
+  // 150 ms tick never posts a huge buffer.
+  const MAX_REPORT_NODES = 400;
+  const MAX_REPORT_ARCS = 60;
+  let nodesSinceReport = 0;
+  let shortArcsSinceReport = 0;
+  const LOCAL_ARC_DEG2 = 0.015 * 0.015;
   let lastReport = performance.now();
   const everyMs = hooks?.everyMs ?? 150;
   while (pq.size) {
@@ -186,17 +193,36 @@ export function buildCh(g: CsrGraph, order: ChOrder, blocked: Uint8Array | null 
       inn[x].set(u, { w, mid: v });
       mid.set(u * n + x, v);
       shortcuts++;
-      if (hooks?.onProgress) recentArcs.push(u, x, v);
+      if (hooks?.onProgress) {
+        const dLat = g.lat[u] - g.lat[x];
+        const dLng = (g.lng[u] - g.lng[x]) * Math.cos((g.lat[u] * Math.PI) / 180);
+        if (dLat * dLat + dLng * dLng <= LOCAL_ARC_DEG2) {
+          // Reservoir sample of short (local) shortcuts only; long-range chords are never drawn.
+          shortArcsSinceReport++;
+          if (recentArcs.length < MAX_REPORT_ARCS * 3) recentArcs.push(u, x, v);
+          else {
+            const slot = Math.floor(Math.random() * shortArcsSinceReport);
+            if (slot < MAX_REPORT_ARCS) recentArcs.splice(slot * 3, 3, u, x, v);
+          }
+        }
+      }
     }
     contracted[v] = 1;
     if (hooks?.onProgress) {
-      recentNodes.push(v);
+      nodesSinceReport++;
+      if (recentNodes.length < MAX_REPORT_NODES) recentNodes.push(v);
+      else {
+        const slot = Math.floor(Math.random() * nodesSinceReport);
+        if (slot < MAX_REPORT_NODES) recentNodes[slot] = v;
+      }
       const now = performance.now();
       if (now - lastReport >= everyMs) {
         lastReport = now;
         hooks.onProgress({ contracted: next + 1, total: n, shortcuts, nodes: Uint32Array.from(recentNodes), arcs: Uint32Array.from(recentArcs) });
         recentNodes = [];
         recentArcs = [];
+        nodesSinceReport = 0;
+        shortArcsSinceReport = 0;
       }
     }
     rank[v] = next++;

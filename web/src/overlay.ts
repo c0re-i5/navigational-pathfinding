@@ -38,6 +38,8 @@ export interface LabCanvas {
   /** Nodes drawn as small glowing dots (recently contracted). */
   dots: ArrayLike<number>;
   dotColor: string;
+  /** Optional per-dot alpha, parallel to dots. */
+  dotAlpha?: ArrayLike<number>;
   /** Highlighted meeting node, or -1. */
   peak: number;
   /** Optional spatial region boxes (e.g. Arc Flags build cells). */
@@ -345,11 +347,15 @@ export class Overlay {
         ctx.fillStyle = lc.dotColor;
         ctx.globalAlpha = this.opacity * 0.9;
         for (let i = 0; i < lc.dots.length; i++) {
+          const a = lc.dotAlpha ? lc.dotAlpha[i] : 1;
+          if (a <= 0.01) continue;
+          ctx.globalAlpha = this.opacity * 0.9 * a;
           const p = xy(lc.dots[i]);
           ctx.beginPath();
-          ctx.arc(p.x, p.y, 2.6 * scale, 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, (1.6 + 1.4 * a) * scale, 0, Math.PI * 2);
           ctx.fill();
         }
+        if (lc.dotAlpha) animating = true;
       }
     }
 
@@ -408,6 +414,9 @@ export class Overlay {
     const map = this.map;
     const pt = (node: number) => map.project([g.lng[node], g.lat[node]]);
 
+    // CH shortcut hops that jump far are drawn as a glowing node at the settled end, never as a
+    // long straight/curved chord across the city.
+    const hops: { node: number; hot: boolean }[] = [];
     const trace = (from: number, to: number, curvedOnly: boolean) => {
       ctx.beginPath();
       for (let i = from; i < to; i++) {
@@ -424,6 +433,10 @@ export class Overlay {
         }
         const curved = kind[i] === 2;
         if (curved !== curvedOnly) continue;
+        if (curved && farApart(g, ln[a], ln[b - 1])) {
+          if (!curvedOnly) hops.push({ node: result.order[i], hot: i >= hotFrom });
+          continue;
+        }
         const p0 = pt(ln[a]);
         const p1 = pt(ln[b - 1]);
         ctx.moveTo(p0.x, p0.y);
@@ -478,6 +491,19 @@ export class Overlay {
       ctx.stroke();
       trace(hotFrom, n, true);
       ctx.stroke();
+    }
+    if (hops.length) {
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      ctx.fillStyle = tint(color, 0.35);
+      for (const h of hops) {
+        const p = pt(h.node);
+        ctx.globalAlpha = this.opacity * (h.hot ? 0.35 + 0.55 * decay : 0.5);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, (h.hot ? 3.4 : 2.4) * scale, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
     ctx.restore();
   }
@@ -550,10 +576,15 @@ export class Overlay {
     ctx.lineWidth = line.width;
     if (line.dash) ctx.setLineDash(line.dash);
     ctx.beginPath();
+    // Defensive guard: lab lines are routes or short local shortcuts, so a jump longer than
+    // LAB_MAX_JUMP_M between consecutive nodes is never drawn as a straight chord.
+    let pen = false;
     for (let i = 0; i <= last; i++) {
       const p = this.map.project([g.lng[nodes[i]], g.lat[nodes[i]]]);
-      if (i === 0) ctx.moveTo(p.x, p.y);
+      const jump = i > 0 && metresApart(g, nodes[i - 1], nodes[i]) > LAB_MAX_JUMP_M;
+      if (i === 0 || jump || !pen) ctx.moveTo(p.x, p.y);
       else ctx.lineTo(p.x, p.y);
+      pen = true;
     }
     ctx.stroke();
     ctx.restore();
@@ -590,6 +621,20 @@ export class Overlay {
     ctx.textBaseline = "middle";
     ctx.fillText(label, p.x, p.y + 0.5);
   }
+}
+
+/** Longest CH shortcut hop drawn as a curve; longer hops become a glowing node. */
+const SHORTCUT_MAX_M = 700;
+/** Longest jump between consecutive nodes of a lab canvas line. */
+const LAB_MAX_JUMP_M = 2500;
+
+function metresApart(g: CsrGraph, a: number, b: number): number {
+  const kx = Math.cos((g.lat[a] * Math.PI) / 180);
+  return Math.hypot(g.lat[a] - g.lat[b], (g.lng[a] - g.lng[b]) * kx) * 111_195;
+}
+
+function farApart(g: CsrGraph, a: number, b: number): boolean {
+  return metresApart(g, a, b) > SHORTCUT_MAX_M;
 }
 
 /** Mix a hex colour toward white by f. */
