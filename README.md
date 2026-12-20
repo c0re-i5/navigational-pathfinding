@@ -69,6 +69,11 @@ One Chicago tile failed in that timed run after every mirror returned an error. 
 
 On the Lisbon graph a 3.14 km route was exact for every optimal algorithm. Chain Bi-A* expanded 96 nodes in 2.9 ms, A* 738 in 2.4 ms, bidirectional A* 506 in 6.5 ms. Greedy was valid and 43% longer.
 
+### Additional racers & Lab modes
+
+- **Racers:** `D* Lite` (exact incremental replanner that locally repairs routes on road closures), `Arc Flags` (exact 16-cell k-d spatial pruning with streamed build progress and target-region highlight), and `Delta-Stepping` (exact bucketed light/heavy edge waves). All three match Dijkstra 100% on directed OSM graphs.
+- **Lab modes:** `Free energy` (Boltzmann / randomised shortest paths + live Anneal), `Route classes` (homotopy/homology alternatives with obstacle rays), `Curvature` (Forman–Ricci per street), `Physarum` (Tero et al. slime-mould adaptive tube network, heuristic), and `Ant colony` (MMAS pheromone trails, heuristic). Full notes and measurements live in `docs/LAB.md`.
+
 ## Benchmark
 
 One seeded run of `npm run bench`, 24 reachable pairs per graph. Chain contraction and ALT landmarks are timed once and left out of the query column. Sub-millisecond times move between runs. Chain Bi-A* matched Dijkstra on every pair.

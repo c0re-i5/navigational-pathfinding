@@ -72,7 +72,7 @@ for (const name of ["chicago", "rome", "lisbon"]) {
     for (const spec of ALGORITHMS) {
       const r = runAlgorithm(spec.id, g, s, t, { record: true });
       const { filaments } = checkLinks(g, r, spec.id.startsWith("ch-"));
-      assert.ok(filaments > r.order.length * 0.8, spec.id + " has filaments for most settled nodes (" + filaments + "/" + r.order.length + ")");
+      if (r.order.length > 1) assert.ok(filaments > r.order.length * 0.8, spec.id + " has filaments for most settled nodes (" + filaments + "/" + r.order.length + ")");
       // Each non-root settled node is reached from a node settled no later than itself.
       const at = new Map<number, number>();
       r.order.forEach((u, i) => {

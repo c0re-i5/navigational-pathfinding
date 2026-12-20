@@ -8,6 +8,9 @@ import type { CsrGraph } from "./graph/types.ts";
 import { Overlay, type LabCanvasLine, type LabLine, type LabPoint } from "./overlay.ts";
 import type { RspResult } from "./lab/rsp.ts";
 import type { Obstacle } from "./lab/homotopy.ts";
+import type { PhysarumResult } from "./lab/physarum.ts";
+import type { AcoResult } from "./lab/aco.ts";
+import type { RegionBox } from "./lab/arcflags.ts";
 import { ALGORITHMS, type AlgoId, type SearchResult } from "./search/algorithms.ts";
 
 /** City boundaries from Nominatim. These are whole municipalities, not a downtown window. */
@@ -20,7 +23,7 @@ const PRESETS: { name: string; place: string; box: Bbox }[] = [
 const DEFAULT_ON = new Set<AlgoId>(["dijkstra", "astar", "bi-astar", "greedy", "chain"]);
 
 // Lab state (declared early: loading and New run reset it).
-type LabMode = "off" | "rsp" | "hom";
+type LabMode = "off" | "rsp" | "hom" | "physarum" | "aco";
 let labMode: LabMode = "off";
 let labCurv = false;
 let labPlacing = false;
@@ -89,7 +92,20 @@ const rpcWait = new Map<number, (msg: WorkerReply) => void>();
 let rpcSeq = 0;
 
 interface ProgressMsg extends WorkerReply {
-  kind: "ch-build" | "rsp" | "hom-holes" | "hom-route";
+  kind: "ch-build" | "af-build" | "rsp" | "hom-holes" | "hom-route" | "physarum" | "aco";
+  doneRegions?: number;
+  totalRegions?: number;
+  doneBoundary?: number;
+  totalBoundary?: number;
+  boxes?: RegionBox[];
+  step?: number;
+  totalSteps?: number;
+  conductivity?: Float32Array;
+  iteration?: number;
+  totalIterations?: number;
+  pheromone?: Float32Array;
+  bestCost?: number;
+  bestPath?: number[];
   token?: number;
   algo?: AlgoId;
   contracted?: number;
@@ -652,6 +668,11 @@ async function race(): Promise<void> {
       overlay.setLabCanvas({ lines: [], dots: [], dotColor: "#fff", peak: -1 });
       if (token !== runToken) return;
     }
+    if (selected.has("arc-flags")) {
+      await rpc({ type: "af-build", blocked, graphId, blockKey: blockKey(), token });
+      overlay.setLabCanvas({ lines: [], dots: [], dotColor: "#fff", peak: -1 });
+      if (token !== runToken) return;
+    }
     const reply = await rpc({
       type: "run",
       start: startNode,
@@ -951,6 +972,8 @@ function syncLabButtons(): void {
   const set = (id: string, on: boolean) => document.querySelector<HTMLButtonElement>(id)!.setAttribute("aria-pressed", on ? "true" : "false");
   set("#lab-rsp", labMode === "rsp");
   set("#lab-hom", labMode === "hom");
+  set("#lab-physarum", labMode === "physarum");
+  set("#lab-aco", labMode === "aco");
   set("#lab-curv", labCurv);
   set("#lab-place", labPlacing);
   labTRead.textContent = labTemperature().toPrecision(2);
@@ -1060,6 +1083,18 @@ async function runLab(): Promise<void> {
       const reply = await rpc({ type: "lab-rsp", ...common, start: startNode, goal: goalNode, T, rho: 1.4, samples: 6, token: seq, stream: true });
       if (seq !== labSeq) return;
       showRsp(g, reply.lab as RspResult);
+    } else if (labMode === "physarum") {
+      labModeLines = [];
+      renderLab();
+      const reply = await rpc({ type: "lab-physarum", ...common, start: startNode, goal: goalNode, rho: 1.4, token: seq, stream: true });
+      if (seq !== labSeq) return;
+      showPhysarum(g, reply.lab as PhysarumResult);
+    } else if (labMode === "aco") {
+      labModeLines = [];
+      renderLab();
+      const reply = await rpc({ type: "lab-aco", ...common, start: startNode, goal: goalNode, rho: 1.4, token: seq, stream: true });
+      if (seq !== labSeq) return;
+      showAco(g, reply.lab as AcoResult);
     } else {
       const obstacles = [...labHoles, ...closureHoles()];
       const reply = await rpc({ type: "lab-homotopy", ...common, start: startNode, goal: goalNode, K: Number(labK.value), obstacles, auto: labAuto.checked, token: seq });
@@ -1168,9 +1203,75 @@ function showClasses(g: CsrGraph, r: HomReply): void {
     `Classes: ${st(r.homotopyStats)}.<br>Edge penalty ×1.5: ${st(r.penaltyStats)}.`;
 }
 
+function physarumLines(g: CsrGraph, edges: Uint32Array, conductivity: ArrayLike<number>): LabLine[] {
+  const steps = [0.02, 0.06, 0.14, 0.28, 0.48, 0.72, 0.9];
+  const colours = ["#451a03", "#92400e", "#b45309", "#d97706", "#f59e0b", "#facc15", "#fef08a"];
+  const buckets: number[][][][] = steps.map(() => []);
+  for (let i = 0; i < edges.length; i++) {
+    const c = conductivity[i];
+    let b = -1;
+    for (let j = 0; j < steps.length; j++) if (c >= steps[j]) b = j;
+    if (b >= 0) buckets[b].push(edgeLine(g, edges[i]));
+  }
+  const lines: LabLine[] = [];
+  buckets.forEach((coords, j) => {
+    if (coords.length) lines.push({ coords, color: colours[j], width: 1.8 + j * 0.95, opacity: 0.9 });
+  });
+  return lines;
+}
+
+function showPhysarum(g: CsrGraph, r: PhysarumResult): void {
+  if (!r.ok) {
+    labModeLines = [];
+    labOut.textContent = r.note || "No Physarum spine found.";
+    return;
+  }
+  const lines = physarumLines(g, r.edges, r.conductivity);
+  if (r.path.length) lines.push({ coords: [pathLine(g, r.path)], color: "#ffffff", width: 2.6, opacity: 0.96 });
+  labModeLines = lines;
+  labOut.innerHTML =
+    `Physarum slime mould (heuristic) · ${r.steps} adaptive steps · ${Math.round(r.timeMs)} ms<br>` +
+    `Surviving spine: ${(r.pathCost / 1000).toFixed(2)} km (${fmt(r.stretch)}× Dijkstra ${(r.dStar / 1000).toFixed(2)} km)<br>` +
+    `Active veins ≥ 10%: ${r.survivingTubes.toLocaleString()} / ${r.tubes.toLocaleString()} tubes · corridor ${r.corridorNodes.toLocaleString()} nodes`;
+}
+
+function acoLines(g: CsrGraph, edges: Uint32Array, pheromone: ArrayLike<number>): LabLine[] {
+  const steps = [0.04, 0.12, 0.25, 0.42, 0.62, 0.8, 0.92];
+  const colours = ["#022c22", "#065f46", "#059669", "#10b981", "#2dd4bf", "#67e8f9", "#ecfeff"];
+  const buckets: number[][][][] = steps.map(() => []);
+  for (let i = 0; i < edges.length; i++) {
+    const p = pheromone[i];
+    let b = -1;
+    for (let j = 0; j < steps.length; j++) if (p >= steps[j]) b = j;
+    if (b >= 0) buckets[b].push(edgeLine(g, edges[i]));
+  }
+  const lines: LabLine[] = [];
+  buckets.forEach((coords, j) => {
+    if (coords.length) lines.push({ coords, color: colours[j], width: 1.8 + j * 0.9, opacity: 0.9 });
+  });
+  return lines;
+}
+
+function showAco(g: CsrGraph, r: AcoResult): void {
+  if (!r.ok) {
+    labModeLines = [];
+    labOut.textContent = r.note || "Ants did not reach the goal.";
+    return;
+  }
+  const lines = acoLines(g, r.edges, r.pheromone);
+  if (r.bestPath.length) lines.push({ coords: [pathLine(g, r.bestPath)], color: "#ffffff", width: 2.6, opacity: 0.96 });
+  labModeLines = lines;
+  labOut.innerHTML =
+    `Ant Colony Optimization (MMAS heuristic) · ${r.iterations} waves × ${r.antsPerIter} ants · ${Math.round(r.timeMs)} ms<br>` +
+    `Best trail: ${(r.bestCost / 1000).toFixed(2)} km (${fmt(r.stretch)}× Dijkstra ${(r.dStar / 1000).toFixed(2)} km)<br>` +
+    `Ants reached goal: ${r.antsReached.toLocaleString()} / ${(r.iterations * r.antsPerIter).toLocaleString()} · corridor ${r.corridorNodes.toLocaleString()} nodes`;
+}
+
 for (const [id, mode] of [
   ["#lab-rsp", "rsp"],
   ["#lab-hom", "hom"],
+  ["#lab-physarum", "physarum"],
+  ["#lab-aco", "aco"],
 ] as const) {
   document.querySelector<HTMLButtonElement>(id)!.addEventListener("click", () => {
     labMode = labMode === mode ? "off" : mode;
@@ -1252,7 +1353,37 @@ function onProgress(msg: ProgressMsg): void {
     overlay.setLabCanvas({ lines, dots: chLive.nodes.slice(-1200), dotColor: "#ffffff", peak: -1 });
     return;
   }
+  if (msg.kind === "af-build") {
+    const done = msg.doneRegions ?? 0;
+    const total = msg.totalRegions ?? 16;
+    const bDone = msg.doneBoundary ?? 0;
+    const bTot = msg.totalBoundary ?? 0;
+    const pct = bTot ? Math.round((100 * bDone) / bTot) : Math.round((100 * done) / total);
+    say(`Arc Flags: building 16 spatial cells… ${pct}% (cell ${Math.min(done + 1, total)}/${total}, ${bDone}/${bTot} boundary searches).`);
+    const boxes = (msg.boxes ?? []).map((box, i) => ({
+      box,
+      color: i < done ? "#22d3ee" : "#64748b",
+      fillAlpha: i < done ? 0.14 : 0.03,
+    }));
+    overlay.setLabCanvas({ lines: [], dots: [], dotColor: "#22d3ee", peak: -1, boxes });
+    return;
+  }
   if (msg.token !== labSeq) return;
+  if (msg.kind === "physarum" && labMode === "physarum" && msg.edges && msg.conductivity) {
+    labModeLines = physarumLines(g, msg.edges, msg.conductivity);
+    renderLab();
+    labOut.textContent = `Physarum: step ${msg.step ?? 0}/${msg.totalSteps ?? 48} · thickening veins and pruning detours…`;
+    return;
+  }
+  if (msg.kind === "aco" && labMode === "aco" && msg.edges && msg.pheromone) {
+    const lines = acoLines(g, msg.edges, msg.pheromone);
+    if (msg.bestPath && msg.bestPath.length) lines.push({ coords: [pathLine(g, msg.bestPath)], color: "#ffffff", width: 2.2, opacity: 0.9 });
+    labModeLines = lines;
+    renderLab();
+    const best = Number.isFinite(msg.bestCost ?? Infinity) ? ` · best ${((msg.bestCost ?? 0) / 1000).toFixed(2)} km` : "";
+    labOut.textContent = `Ant colony: wave ${msg.iteration ?? 0}/${msg.totalIterations ?? 40}${best} · laying pheromones…`;
+    return;
+  }
   if (msg.kind === "rsp" && labMode === "rsp" && msg.edges && msg.flow) {
     labModeLines = flowLines(g, msg.edges, msg.flow, msg.phase === "back");
     renderLab();

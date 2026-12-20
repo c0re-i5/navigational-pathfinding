@@ -27,6 +27,12 @@ export interface LabCanvasLine {
   reveal?: number;
 }
 
+export interface LabCanvasBox {
+  box: [number, number, number, number];
+  color: string;
+  fillAlpha: number;
+}
+
 export interface LabCanvas {
   lines: LabCanvasLine[];
   /** Nodes drawn as small glowing dots (recently contracted). */
@@ -34,6 +40,8 @@ export interface LabCanvas {
   dotColor: string;
   /** Highlighted meeting node, or -1. */
   peak: number;
+  /** Optional spatial region boxes (e.g. Arc Flags build cells). */
+  boxes?: LabCanvasBox[];
 }
 
 const REVEAL_MS = 450;
@@ -282,6 +290,52 @@ export class Overlay {
     ctx.save();
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
+
+    // Draw Arc Flags build cells (from labCanvas.boxes) or active query target region box.
+    if (lc.boxes && lc.boxes.length) {
+      for (const b of lc.boxes) {
+        const [south, west, north, east] = b.box;
+        if (!Number.isFinite(south)) continue;
+        const p1 = map.project([west, north]);
+        const p2 = map.project([east, south]);
+        const x = Math.min(p1.x, p2.x);
+        const y = Math.min(p1.y, p2.y);
+        const bw = Math.abs(p2.x - p1.x);
+        const bh = Math.abs(p2.y - p1.y);
+        ctx.save();
+        ctx.fillStyle = b.color;
+        ctx.globalAlpha = b.fillAlpha;
+        ctx.fillRect(x, y, bw, bh);
+        ctx.strokeStyle = b.color;
+        ctx.globalAlpha = Math.min(0.6, b.fillAlpha * 3 + 0.12);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.strokeRect(x, y, bw, bh);
+        ctx.restore();
+      }
+    }
+    if (this.opacity > 0.01) {
+      for (const r of this.results) {
+        if (!r.regionBox || !Number.isFinite(r.regionBox[0])) continue;
+        const [south, west, north, east] = r.regionBox;
+        const p1 = map.project([west, north]);
+        const p2 = map.project([east, south]);
+        const x = Math.min(p1.x, p2.x);
+        const y = Math.min(p1.y, p2.y);
+        const bw = Math.abs(p2.x - p1.x);
+        const bh = Math.abs(p2.y - p1.y);
+        ctx.save();
+        ctx.fillStyle = "#22d3ee";
+        ctx.globalAlpha = 0.06 * this.opacity;
+        ctx.fillRect(x, y, bw, bh);
+        ctx.strokeStyle = "#22d3ee";
+        ctx.globalAlpha = 0.5 * this.opacity;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(x, y, bw, bh);
+        ctx.restore();
+      }
+    }
 
     // Lab canvas lines (CH contraction, streamed routes) go under the search filaments.
     if (this.opacity > 0.01) {

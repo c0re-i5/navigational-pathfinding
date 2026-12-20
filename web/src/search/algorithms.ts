@@ -3,6 +3,11 @@ import { havNodes, type CsrGraph } from "../graph/types.ts";
 import { MinHeap } from "./heap.ts";
 import { findEdge, validatePath } from "./validate.ts";
 import { buildCh, queryCh, type ChBuildHooks, type ChIndex, type ChOrder } from "../lab/ch.ts";
+import { buildArcFlags, type ArcFlagsHooks, type ArcFlagsIndex, type RegionBox } from "../lab/arcflags.ts";
+import { DStarLite } from "./dstar.ts";
+
+const afCache = new WeakMap<CsrGraph, Map<string, ArcFlagsIndex>>();
+const dstarCache = new WeakMap<CsrGraph, DStarLite>();
 
 const chCache = new WeakMap<CsrGraph, Map<string, ChIndex>>();
 
@@ -33,6 +38,25 @@ export function chFor(g: CsrGraph, order: ChOrder, blocked: Uint8Array | null, h
   return { ch, built: true };
 }
 
+/** 16-region Arc Flags index for this graph and closure set, built once and cached. */
+export function arcFlagsFor(
+  g: CsrGraph,
+  blocked: Uint8Array | null,
+  hooks?: ArcFlagsHooks,
+): { af: ArcFlagsIndex; built: boolean } {
+  let byKey = afCache.get(g);
+  if (!byKey) {
+    byKey = new Map();
+    afCache.set(g, byKey);
+  }
+  const key = blockedKey(blocked);
+  const hit = byKey.get(key);
+  if (hit) return { af: hit, built: false };
+  const af = buildArcFlags(g, blocked, hooks);
+  byKey.set(key, af);
+  return { af, built: true };
+}
+
 export type AlgoId =
   | "dijkstra"
   | "astar"
@@ -46,7 +70,10 @@ export type AlgoId =
   | "chain"
   | "ch-ed"
   | "ch-curv"
-  | "ch-hybrid";
+  | "ch-hybrid"
+  | "dstar-lite"
+  | "arc-flags"
+  | "delta-stepping";
 
 export interface AlgoSpec {
   id: AlgoId;
@@ -163,6 +190,30 @@ export const ALGORITHMS: AlgoSpec[] = [
     color: "#facc15",
     summary: "Lab. Edge-difference priority minus the node's Forman–Ricci curvature, lazily updated.",
   },
+  {
+    id: "dstar-lite",
+    name: "D* Lite",
+    optimal: true,
+    experimental: false,
+    color: "#fb923c",
+    summary: "Exact incremental replanner (Koenig & Likhachev). Searches backward from goal and repairs locally when roads are closed or reopened.",
+  },
+  {
+    id: "arc-flags",
+    name: "Arc Flags",
+    optimal: true,
+    experimental: true,
+    color: "#22d3ee",
+    summary: "Exact 16-region spatial pruning (Lauther / Möhring). Pre-tags directed edges by target region so queries laser down flagged arterials.",
+  },
+  {
+    id: "delta-stepping",
+    name: "Delta-Stepping",
+    optimal: true,
+    experimental: false,
+    color: "#a78bfa",
+    summary: "Exact bucketed shortest path (Meyer & Sanders). Relaxes light edges (≤ Δ) inside each distance bucket, then heavy edges (> Δ), pulsing in quantized waves.",
+  },
 ];
 
 export interface SearchResult {
@@ -185,6 +236,8 @@ export interface SearchResult {
   linkKind: Uint8Array;
   /** CH meeting node of the two upward cones, or -1. */
   meet: number;
+  /** Arc Flags target region bounding box [south, west, north, east], when applicable. */
+  regionBox?: RegionBox;
   optimal: boolean;
   note: string;
 }
@@ -197,6 +250,12 @@ export interface RunOptions {
   chain?: ChainIndex | null;
   /** Progress reports while a contraction hierarchy is built. */
   chHooks?: ChBuildHooks;
+  /** Progress reports while Arc Flags regions are built. */
+  afHooks?: ArcFlagsHooks;
+  /** Precomputed Arc Flags index. */
+  arcFlags?: ArcFlagsIndex | null;
+  /** Explicit D* Lite instance for testing incremental repairs. */
+  dstar?: DStarLite | null;
 }
 
 interface PartialResult {
@@ -209,6 +268,7 @@ interface PartialResult {
   trace?: Trace;
   /** CH meeting node, highlighted by the overlay. */
   meet?: number;
+  regionBox?: RegionBox;
   shortcutCheck?: (a: number, b: number) => boolean;
 }
 
@@ -369,6 +429,7 @@ function finish(
     id,
     found: true,
     path: Uint32Array.from(part.path),
+    regionBox: part.regionBox,
     cost: check.cost,
     explored: part.explored,
     timeMs,
@@ -1346,6 +1407,312 @@ function hasBlocked(blocked: Uint8Array | null): boolean {
   return false;
 }
 
+function unwindParent(parent: Int32Array, start: number, goal: number): number[] {
+  const path: number[] = [];
+  let cur = goal;
+  let guard = 0;
+  while (cur >= 0 && guard++ <= parent.length) {
+    path.push(cur);
+    if (cur === start) {
+      path.reverse();
+      return path;
+    }
+    cur = parent[cur];
+  }
+  return [];
+}
+
+function autoDelta(g: CsrGraph, blocked: Uint8Array | null): number {
+  const m = g.fwdW.length;
+  if (m === 0) return 50;
+  const step = Math.max(1, Math.floor(m / 512));
+  const sample: number[] = [];
+  for (let e = 0; e < m; e += step) {
+    if (blocked && blocked[g.fwdSeg[e]]) continue;
+    const w = g.fwdW[e];
+    if (w > 0 && Number.isFinite(w)) sample.push(w);
+  }
+  if (sample.length === 0) return 50;
+  sample.sort((a, b) => a - b);
+  const med = sample[sample.length >> 1];
+  return Math.max(15, med * 1.5);
+}
+
+function deltaStepping(
+  g: CsrGraph,
+  start: number,
+  goal: number,
+  blocked: Uint8Array | null,
+  record: boolean,
+): PartialResult {
+  if (start === goal) return trivial(start);
+  const n = g.n;
+  const delta = autoDelta(g, blocked);
+  const dist = new Float64Array(n).fill(INF);
+  const parent = new Int32Array(n).fill(-1);
+  const settledStamp = new Uint8Array(n);
+  const buckets = new Map<number, number[]>();
+  const heap: number[] = [];
+
+  const pushBucket = (bi: number) => {
+    let i = heap.length;
+    heap.push(bi);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (heap[p] <= heap[i]) break;
+      const tmp = heap[p];
+      heap[p] = heap[i];
+      heap[i] = tmp;
+      i = p;
+    }
+  };
+
+  const popBucket = (): number => {
+    const top = heap[0];
+    const last = heap.pop()!;
+    if (heap.length > 0) {
+      heap[0] = last;
+      let i = 0;
+      const len = heap.length;
+      while (true) {
+        const l = i * 2 + 1;
+        if (l >= len) break;
+        let best = l;
+        const r = l + 1;
+        if (r < len && heap[r] < heap[l]) best = r;
+        if (heap[best] >= heap[i]) break;
+        const tmp = heap[i];
+        heap[i] = heap[best];
+        heap[best] = tmp;
+        i = best;
+      }
+    }
+    return top;
+  };
+
+  const insert = (v: number, d: number) => {
+    const bi = Math.floor(d / delta);
+    let b = buckets.get(bi);
+    if (!b) {
+      b = [];
+      buckets.set(bi, b);
+      pushBucket(bi);
+    }
+    b.push(v);
+  };
+
+  dist[start] = 0;
+  insert(start, 0);
+
+  const order: number[] = [];
+  const traceParent: number[] = [];
+  const traceSide: number[] = [];
+  let explored = 0;
+  let waves = 0;
+  let reachedGoal = false;
+
+  while (heap.length > 0) {
+    const bi = popBucket();
+    if (!buckets.has(bi)) continue;
+    waves++;
+    const waveSet: number[] = [];
+    const inWave = new Set<number>();
+
+    while (true) {
+      const cur = buckets.get(bi);
+      if (!cur || cur.length === 0) break;
+      buckets.delete(bi);
+      for (let i = 0; i < cur.length; i++) {
+        const u = cur[i];
+        if (settledStamp[u]) continue;
+        if (Math.floor(dist[u] / delta) !== bi) continue;
+        if (!inWave.has(u)) {
+          inWave.add(u);
+          waveSet.push(u);
+        }
+        const du = dist[u];
+        for (let e = g.fwdOff[u]; e < g.fwdOff[u + 1]; e++) {
+          if (blocked && blocked[g.fwdSeg[e]]) continue;
+          const w = g.fwdW[e];
+          if (w > delta) continue;
+          const v = g.fwdTo[e];
+          const nd = du + w;
+          if (nd < dist[v]) {
+            dist[v] = nd;
+            parent[v] = u;
+            insert(v, nd);
+          }
+        }
+      }
+    }
+
+    // Finalize every node settled in bucket bi in ascending distance order so parents precede children.
+    const finalized: number[] = [];
+    for (let i = 0; i < waveSet.length; i++) {
+      const u = waveSet[i];
+      if (!settledStamp[u] && Math.floor(dist[u] / delta) === bi) {
+        settledStamp[u] = 1;
+        finalized.push(u);
+      }
+    }
+    finalized.sort((a, b) => dist[a] - dist[b]);
+
+    for (let i = 0; i < finalized.length; i++) {
+      const u = finalized[i];
+      explored++;
+      if (record) {
+        order.push(u);
+        traceParent.push(parent[u]);
+        traceSide.push(0);
+      }
+      if (u === goal) reachedGoal = true;
+    }
+    if (reachedGoal) break;
+
+    for (let i = 0; i < finalized.length; i++) {
+      const u = finalized[i];
+      const du = dist[u];
+      for (let e = g.fwdOff[u]; e < g.fwdOff[u + 1]; e++) {
+        if (blocked && blocked[g.fwdSeg[e]]) continue;
+        const w = g.fwdW[e];
+        if (w <= delta) continue;
+        const v = g.fwdTo[e];
+        const nd = du + w;
+        if (nd < dist[v]) {
+          dist[v] = nd;
+          parent[v] = u;
+          insert(v, nd);
+        }
+      }
+    }
+  }
+
+  const found = dist[goal] < INF;
+  const path = found ? unwindParent(parent, start, goal) : [];
+  return {
+    found,
+    path,
+    explored,
+    order,
+    trace: record ? { parent: traceParent, side: traceSide, graph: g, toOrig: null } : undefined,
+    note: `Δ = ${Math.round(delta)} m · ${waves} buckets`,
+  };
+}
+
+function arcFlagsSearch(
+  g: CsrGraph,
+  af: ArcFlagsIndex,
+  start: number,
+  goal: number,
+  blocked: Uint8Array | null,
+  record: boolean,
+): PartialResult {
+  const goalRegion = af.region[goal];
+  const mask = 1 << goalRegion;
+  const regionBox = af.boxes[goalRegion];
+  if (start === goal) return { ...trivial(start), regionBox };
+
+  const n = g.n;
+  const dist = new Float64Array(n).fill(INF);
+  const parent = new Int32Array(n).fill(-1);
+  const closed = new Uint8Array(n);
+  const heap = new MinHeap(n);
+  dist[start] = 0;
+  heap.decrease(start, 0);
+
+  const order: number[] = [];
+  const traceParent: number[] = [];
+  const traceSide: number[] = [];
+  let explored = 0;
+  let pruned = 0;
+
+  while (heap.size > 0) {
+    const u = heap.pop();
+    if (closed[u]) continue;
+    closed[u] = 1;
+    explored++;
+    if (record) {
+      order.push(u);
+      traceParent.push(parent[u]);
+      traceSide.push(0);
+    }
+    if (u === goal) break;
+    const du = dist[u];
+    for (let e = g.fwdOff[u]; e < g.fwdOff[u + 1]; e++) {
+      if ((af.flags[e] & mask) === 0) {
+        pruned++;
+        continue;
+      }
+      if (blocked && blocked[g.fwdSeg[e]]) continue;
+      const v = g.fwdTo[e];
+      if (closed[v]) continue;
+      const nd = du + g.fwdW[e];
+      if (nd < dist[v]) {
+        dist[v] = nd;
+        parent[v] = u;
+        heap.decrease(v, nd);
+      }
+    }
+  }
+
+  const found = dist[goal] < INF;
+  const path = found ? unwindParent(parent, start, goal) : [];
+  return {
+    found,
+    path,
+    explored,
+    order,
+    trace: record ? { parent: traceParent, side: traceSide, graph: g, toOrig: null } : undefined,
+    regionBox,
+    note: `cell ${goalRegion + 1}/${af.regions} · ${pruned.toLocaleString()} edges pruned`,
+  };
+}
+
+function dstarSearch(
+  g: CsrGraph,
+  start: number,
+  goal: number,
+  blocked: Uint8Array | null,
+  record: boolean,
+  explicit: DStarLite | null,
+): PartialResult {
+  if (start === goal) return trivial(start);
+  let inst = explicit;
+  let repaired = false;
+  let changed = 0;
+  if (inst) {
+    if (inst.ran) {
+      const diff = inst.applyBlocked(blocked);
+      if (diff.changed > 0) {
+        repaired = true;
+        changed = diff.changed;
+      } else {
+        inst = new DStarLite(g, start, goal, blocked);
+      }
+    }
+  } else {
+    const cached = dstarCache.get(g);
+    if (cached && cached.start === start && cached.goal === goal && cached.ran && cached.diffBlocked(blocked) > 0) {
+      const diff = cached.applyBlocked(blocked);
+      inst = cached;
+      repaired = true;
+      changed = diff.changed;
+    } else {
+      inst = new DStarLite(g, start, goal, blocked);
+      dstarCache.set(g, inst);
+    }
+  }
+  const r = inst.compute(record, repaired, changed);
+  return {
+    found: r.found,
+    path: r.path,
+    explored: r.explored,
+    order: r.order,
+    trace: record ? { parent: r.parent, side: r.side, graph: g, toOrig: null } : undefined,
+    note: r.note,
+  };
+}
+
 export function runAlgorithm(
   id: AlgoId,
   g: CsrGraph,
@@ -1399,6 +1766,19 @@ export function runAlgorithm(
     return finish(id, true, g, start, goal, part, blocked, performance.now() - t1, built ? ch.prepMs : 0);
   }
 
+  if (id === "arc-flags") {
+    let af = options.arcFlags ?? null;
+    let built = false;
+    if (!af) {
+      const res = arcFlagsFor(g, hasBlocked(blocked) ? blocked : null, options.afHooks);
+      af = res.af;
+      built = res.built;
+    }
+    const t1 = performance.now();
+    const part = arcFlagsSearch(g, af, start, goal, blocked, record);
+    return finish(id, true, g, start, goal, part, blocked, performance.now() - t1, built ? af.buildMs : 0);
+  }
+
   let part: PartialResult;
   if (id === "dijkstra") part = bestFirst(g, start, goal, blocked, "dijkstra", INF, null, () => 0, record);
   else if (id === "astar") part = bestFirst(g, start, goal, blocked, "astar", INF, null, haversineTo(g, goal), record);
@@ -1408,6 +1788,8 @@ export function runAlgorithm(
   else if (id === "bi-astar") part = bidirectional(g, start, goal, blocked, true, (node, target) => havNodes(g, node, target), record);
   else if (id === "bounded") part = boundedAstar(g, start, goal, blocked, record);
   else if (id === "corridor") part = corridorAstar(g, start, goal, blocked, record);
+  else if (id === "dstar-lite") part = dstarSearch(g, start, goal, blocked, record, options.dstar ?? null);
+  else if (id === "delta-stepping") part = deltaStepping(g, start, goal, blocked, record);
   else part = chainBiAstar(g, start, goal, blocked, record, options.chain ?? null);
 
   return finish(id, spec.optimal, g, start, goal, part, blocked, performance.now() - t0);

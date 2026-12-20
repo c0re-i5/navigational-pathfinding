@@ -101,6 +101,10 @@
             <button type="button" id="lab-hom" aria-pressed="false">Route classes</button>
             <button type="button" id="lab-curv" aria-pressed="false">Curvature</button>
           </div>
+          <div class="row lab-row">
+            <button type="button" id="lab-physarum" aria-pressed="false">Physarum</button>
+            <button type="button" id="lab-aco" aria-pressed="false">Ant colony</button>
+          </div>
           <label class="speed" title="Temperature as a fraction of the shortest length. Near 0 is the shortest route; higher spreads traffic over the corridor.">
             <span>T</span>
             <input id="lab-t" type="range" min="0" max="100" value="43" />
@@ -122,7 +126,7 @@
           <label class="keep"><input id="lab-auto" type="checkbox" checked /> Find empty areas (parks, water) as holes</label>
           <label class="keep"><input id="lab-closure-holes" type="checkbox" /> Treat road closures as holes</label>
           <div id="lab-out" class="stat lab-out"></div>
-          <p class="hint">Free energy: the bright web is the expected flow of a random-walk driver who prefers short paths with strength 1/T; thin pink lines are sampled routes, white is the most probable one. Route classes: the fastest route in each different way of passing the holes. Curvature: Forman–Ricci F per street; red is negative (tree-like, bottleneck), grey flat (grid), cyan positive (dense triangles). Lab runs on the loaded roads and both pins.</p>
+          <p class="hint">Free energy: the bright web is the expected flow of a random-walk driver who prefers short paths with strength 1/T; thin pink lines are sampled routes, white is the most probable one. Route classes: the fastest route in each different way of passing the holes. Curvature: Forman–Ricci F per street; red is negative (tree-like, bottleneck), grey flat (grid), cyan positive (dense triangles). Physarum: Tero et al. slime-mould tube network thickening main arteries and pruning detours (amber veins + white spine). Ant colony: MMAS virtual ants laying evaporating emerald pheromone trails. Lab runs on the loaded roads and both pins.</p>
         </section>
       </aside>
     </div>

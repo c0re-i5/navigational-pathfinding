@@ -6,7 +6,9 @@ import { freeEnergyRoute } from "../lab/rsp.ts";
 import { autoObstacles, crossTable, homotopyRoutes, pathSignature, type Obstacle } from "../lab/homotopy.ts";
 import { overlap, penaltyAlternatives, setStats } from "../lab/alternatives.ts";
 import { formanCurvature } from "../lab/curvature.ts";
-import { chFor } from "./algorithms.ts";
+import { arcFlagsFor, chFor } from "./algorithms.ts";
+import { physarumRoute } from "../lab/physarum.ts";
+import { acoRoute } from "../lab/aco.ts";
 import type { ChOrder } from "../lab/ch.ts";
 
 let builder = new GraphBuilder();
@@ -68,7 +70,20 @@ self.onmessage = (ev: MessageEvent<Envelope>) => {
       self.postMessage({ id: msg.id, type: "ch-build", builds });
       return;
     }
-    if (msg.type === "lab-rsp" || msg.type === "lab-homotopy" || msg.type === "lab-curvature") {
+    if (msg.type === "af-build") {
+      if (!graph || msg.graphId !== graphId) {
+        self.postMessage({ id: msg.id, type: "error", message: "The road graph is not in the worker yet." });
+        return;
+      }
+      const t0 = performance.now();
+      const { af, built } = arcFlagsFor(graph, msg.blocked && msg.blocked.some((v) => v) ? msg.blocked : null, {
+        everyMs: 120,
+        onProgress: (p) => self.postMessage({ id: msg.id, type: "progress", kind: "af-build", token: msg.token, ...p }),
+      });
+      self.postMessage({ id: msg.id, type: "af-build", built, ms: performance.now() - t0, boundaryTotal: af.boundaryTotal, coreNodes: af.coreNodes });
+      return;
+    }
+    if (msg.type === "lab-rsp" || msg.type === "lab-homotopy" || msg.type === "lab-curvature" || msg.type === "lab-physarum" || msg.type === "lab-aco") {
       if (!graph || msg.graphId !== graphId) {
         self.postMessage({ id: msg.id, type: "error", message: "The road graph is not in the worker yet." });
         return;
@@ -176,6 +191,29 @@ function runLab(g: CsrGraph, msg: Envelope): unknown {
         : undefined,
     });
     return r;
+  }
+  if (msg.type === "lab-physarum") {
+    return physarumRoute(g, s, t, {
+      rho: msg.rho ?? 1.4,
+      steps: 36,
+      blocked,
+      snapshotMs: 90,
+      onSnapshot: msg.stream
+        ? (snap) => self.postMessage({ id: msg.id, type: "progress", kind: "physarum", token: msg.token, ...snap })
+        : undefined,
+    });
+  }
+  if (msg.type === "lab-aco") {
+    return acoRoute(g, s, t, {
+      rho: msg.rho ?? 1.4,
+      iterations: 40,
+      ants: 28,
+      blocked,
+      snapshotMs: 90,
+      onSnapshot: msg.stream
+        ? (snap) => self.postMessage({ id: msg.id, type: "progress", kind: "aco", token: msg.token, ...snap })
+        : undefined,
+    });
   }
   // Homotopy classes plus the edge-penalty baseline (cheap enough to run live; Yen is in the benchmark).
   const t0 = performance.now();
