@@ -433,3 +433,11 @@ footer p { margin: 0; }
   footer { flex-direction: column; gap: 0.2rem; }
   #place-name { font-size: 1.15rem; }
 }
+
+.lab-row { margin-top: 0.6rem; }
+.lab-out { margin: 0.6rem 0 0; white-space: normal; }
+.lab-out table { font-size: 0.78rem; width: 100%; margin-top: 0.4rem; }
+.lab-out td, .lab-out th { padding: 0.15rem 0.3rem; text-align: right; }
+.lab-out td:first-child, .lab-out th:first-child { text-align: left; }
+.lab-swatch { display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; vertical-align: -0.1rem; margin-right: 0.3rem; }
+#lab button[aria-pressed="true"] { background: var(--ink); color: #000; }
